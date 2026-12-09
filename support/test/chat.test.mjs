@@ -13,6 +13,7 @@ const calls = [];
 const gemini = []; // what the AI agent sent to Gemini
 const reviews = []; // what the reviewer was asked
 const colleague = []; // what the AI agent was asked by a colleague
+const pushes = []; // web-push messages sent to a browser's push service
 const demoCalls = []; // the simulated customers of the demo mode
 let demoSlow = false; // the model takes its time (a beat of the demo is still working when the owner stops it)
 
@@ -69,6 +70,10 @@ before(async () => {
     serviceBindings: { ASSETS: () => new Response('asset'), SSO: sso },
     // Gemini: an AI agent's reply. It hands over when the customer asks for a human.
     outboundService: async req => {
+      if (req.url.startsWith('https://push.test/')) {
+        pushes.push({ url: req.url, headers: Object.fromEntries(req.headers), body: new Uint8Array(await req.arrayBuffer()) });
+        return new Response(null, { status: /gone/.test(req.url) ? 410 : 201 });
+      }
       const body = await req.json();
       const turns = body.contents.map(c => ({ role: c.role, text: c.parts[0].text }));
       const last = turns.at(-1).text;
@@ -1421,4 +1426,92 @@ test('a colleague tells an AI agent in an internal note to say something to the 
   assert.equal(chat.data.conversation.ai_off, 1, 'she does not take it back');
   assert.ok(chat.data.messages.some(x => x.kind === 'whisper' && x.meta?.ai_colleague && /Done/.test(x.body)), 'she confirms to the colleague');
   assert.ok((await call('/api/v/init', { origin: SITE, body: { token: init.data.token, url: SITE + '/' } })).data.messages.some(x => /Sorry for the wait/.test(x.body)), 'the customer sees it');
+});
+
+// ---- the installed app: web push ----
+const b64u = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = str => { const t = str.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - t.length % 4) % 4)), c => c.charCodeAt(0)); };
+const cat = (...p) => { const o = new Uint8Array(p.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of p) { o.set(x, i); i += x.length; } return o; };
+/** The browser's side (RFC 8291): decrypt what the server sent, to prove that a real browser could read it. */
+async function browserDecrypt(ua, body) {
+  const salt = body.slice(0, 16), idlen = body[20], asPub = body.slice(21, 21 + idlen), cipher = body.slice(21 + idlen);
+  const hk = async (s, ikm, info, n) => new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: s, info }, await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']), n * 8));
+  const secret = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: await crypto.subtle.importKey('raw', asPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []) }, ua.priv, 256));
+  const prk = await hk(ua.auth, secret, cat(new TextEncoder().encode('WebPush: info\0'), ua.pub, asPub), 32);
+  const cek = await hk(salt, prk, new TextEncoder().encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hk(salt, prk, new TextEncoder().encode('Content-Encoding: nonce\0'), 12);
+  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['decrypt']), cipher));
+  assert.equal(plain.at(-1), 2, 'the padding delimiter of the last record');
+  return JSON.parse(new TextDecoder().decode(plain.slice(0, -1)));
+}
+
+test('the installed app: a key, a subscription, and a push to the person who holds the chat, readable by the browser, with a valid VAPID signature', async () => {
+  const k = await call('/api/a/push/key', { cookie: agent });
+  assert.equal(k.status, 200);
+  assert.match(k.data.key, /^[A-Za-z0-9_-]{87}$/, 'an uncompressed P-256 key');
+  assert.equal((await call('/api/a/push/key', { cookie: agent })).data.key, k.data.key, 'the same key every time');
+  assert.equal((await call('/api/a/push/key')).status, 401, 'only for people who are signed in');
+
+  // the browser's keys
+  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const ua = { priv: pair.privateKey, pub: new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)), auth: crypto.getRandomValues(new Uint8Array(16)) };
+  const sub = { endpoint: 'https://push.test/send/abc', keys: { p256dh: b64u(ua.pub), auth: b64u(ua.auth) } };
+  assert.equal((await call('/api/a/push/subscribe', { cookie: agent, body: { subscription: { endpoint: 'http://insecure/x', keys: sub.keys } } })).status, 400);
+  assert.equal((await call('/api/a/push/subscribe', { cookie: agent, body: { subscription: sub } })).status, 200);
+  assert.equal((await call('/api/a/push/key', { cookie: agent })).data.count, 1);
+
+  // a customer writes in a chat that this person holds, and the app is closed (no open dashboard): a push
+  const init = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  const m = await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text: 'first message' } });
+  const cid = m.data.conversation.id;
+  await settle();
+  await call(`/api/a/conversations/${cid}/assign`, { cookie: admin, body: { agent_id: agentId } });
+  pushes.length = 0;
+  await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text: 'is anybody there?' } });
+  await settle();
+  assert.equal(pushes.length, 1);
+  const p = pushes[0];
+  assert.equal(p.url, sub.endpoint);
+  assert.equal(p.headers['content-encoding'], 'aes128gcm');
+  assert.ok(p.headers.ttl && p.headers.topic, 'it expires, and a newer message for the same chat replaces the older one');
+  const note = await browserDecrypt(ua, p.body);
+  assert.match(note.body, /is anybody there\?/);
+  assert.equal(note.url, `/admin/#/c/${cid}`);
+  assert.equal(note.tag, `conv-${cid}`);
+
+  // the VAPID signature is valid for the public key the browser was given
+  const auth = p.headers.authorization.match(/^vapid t=([^,]+), k=(.+)$/);
+  assert.ok(auth);
+  assert.equal(auth[2], k.data.key);
+  const [h, c, sig] = auth[1].split('.');
+  const claims = JSON.parse(new TextDecoder().decode(unb64u(c)));
+  assert.equal(claims.aud, 'https://push.test');
+  assert.ok(claims.exp > Date.now() / 1000);
+  const pub = await crypto.subtle.importKey('raw', unb64u(k.data.key), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  assert.ok(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, unb64u(sig), new TextEncoder().encode(`${h}.${c}`)), 'signed with the private half of that key');
+
+  // somebody else's chat: no push for this person
+  pushes.length = 0;
+  const init2 = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  const m2 = await call('/api/v/messages', { origin: SITE, auth: init2.data.token, body: { text: 'someone else' } });
+  await settle();
+  await call(`/api/a/conversations/${m2.data.conversation.id}/assign`, { cookie: admin, body: { agent_id: (await call('/api/a/agents', { cookie: admin })).data.agents.find(a => a.name === 'דני').id } });
+  pushes.length = 0;
+  await call('/api/v/messages', { origin: SITE, auth: init2.data.token, body: { text: 'again' } });
+  await settle();
+  assert.equal(pushes.length, 0);
+
+  // the test button
+  pushes.length = 0;
+  const t = await call('/api/a/push/test', { cookie: agent, body: {} });
+  assert.equal(t.data.sent, 1);
+  assert.equal((await browserDecrypt(ua, pushes[0].body)).kind, 'test');
+
+  // a push service that says "gone" removes the subscription; unsubscribing does too
+  await call('/api/a/push/subscribe', { cookie: agent, body: { subscription: { ...sub, endpoint: 'https://push.test/gone/1' } } });
+  assert.equal((await call('/api/a/push/key', { cookie: agent })).data.count, 2);
+  await call('/api/a/push/test', { cookie: agent, body: {} });
+  assert.equal((await call('/api/a/push/key', { cookie: agent })).data.count, 1, 'the dead one is dropped');
+  await call('/api/a/push/unsubscribe', { cookie: agent, body: { endpoint: sub.endpoint } });
+  assert.equal((await call('/api/a/push/key', { cookie: agent })).data.count, 0);
 });

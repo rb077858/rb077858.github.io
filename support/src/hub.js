@@ -11,6 +11,7 @@ import {
 } from './util.js';
 import { templates, sendMail } from './mail.js';
 import * as captcha from './captcha.js';
+import * as webpush from './push.js';
 import { DEFAULT_MODEL, LANGS, cleanLang, detectLanguage as rawDetect, translate as rawTranslate, converse as rawConverse, judge as rawJudge, simulate as rawSimulate, langName } from './ai.js';
 import { LEVELS, TICK_MS, DEMO_INFO, cleanRun, pickWeighted } from './demo.js';
 
@@ -263,6 +264,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, conv_id INTEGER, due_at INTEGER NOT NULL, data TEXT NOT NULL DEFAULT '{}')`,
   `CREATE INDEX IF NOT EXISTS jobs_due ON jobs(due_at)`,
   `CREATE TABLE IF NOT EXISTS rate (key TEXT PRIMARY KEY, count INTEGER NOT NULL, window_start INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, agent_id TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, ua TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS email_log (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT NOT NULL, conv_id INTEGER, status TEXT NOT NULL, created_at INTEGER NOT NULL)`,
   // Permissions an admin granted to an agent for one chat only (removed when the chat closes).
   `CREATE TABLE IF NOT EXISTS grants (id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER NOT NULL, agent_id TEXT NOT NULL, perm TEXT NOT NULL, config TEXT NOT NULL DEFAULT '{}', granted_by TEXT, created_at INTEGER NOT NULL)`,
@@ -752,13 +754,74 @@ export class ChatHub extends DurableObject {
   broadcastAgents(data, except) {
     const s = JSON.stringify(data);
     for (const ws of this.sockets('agent')) if (ws !== except) this.send(ws, s);
+    if (data?.t === 'notify') this.pushNotice(null, data);
   }
 
   sendToAgent(agentId, data) {
     const s = JSON.stringify(data);
     const list = this.sockets(`a:${agentId}`);
     for (const ws of list) this.send(ws, s);
+    if (data?.t === 'notify') this.pushNotice([agentId], data);
     return list.length > 0;
+  }
+
+  // ---------- Web Push: notifications to the installed app, also when it is closed ----------
+
+  /** The VAPID key pair this chat signs its pushes with: made once, kept in the database (nothing to set up). */
+  async vapid() {
+    if (this._vapid) return this._vapid;
+    this._vapid ||= (async () => {
+      const saved = parseJson(this.meta('vapid'), null);
+      if (saved?.pub && saved?.jwk) return saved;
+      const fresh = await webpush.newVapid();
+      this.meta('vapid', JSON.stringify(fresh));
+      return fresh;
+    })();
+    return this._vapid;
+  }
+
+  /** What a pop-up says for each kind of notice (the same words as the toast in the dashboard). */
+  pushText(d) {
+    const chat = `שיחה #${d.convId}`;
+    switch (d.kind) {
+      case 'new': return { title: 'שיחה חדשה 💬', body: `${d.name || 'מבקר'}: ${d.preview || ''}` };
+      case 'whisper': return { title: `🤫 ${d.from} כתב/ה לך`, body: d.text || chat };
+      case 'paid': return { title: '💳 התקבל תשלום', body: `${chat}: ${d.text || ''}` };
+      case 'ask_reminder': return { title: `⏰ ${d.from} עדיין מחכה לתשובה`, body: d.text || chat };
+      case 'ask_overdue': return { title: '⏰ השאלה שלך עדיין בלי תשובה', body: chat };
+      case 'handoff': return { title: `🙋 ${chat} הועברה אליכם`, body: `${d.name || 'נציג ה-AI'} העביר/ה את השיחה` };
+      case 'approval': return { title: `🤖 ${d.name || 'נציג ה-AI'} מציע/ה משהו לאישור`, body: chat };
+      case 'assigned': return { title: `${chat} הועברה אליך`, body: d.by ? `על ידי ${d.by}` : 'שיבוץ אוטומטי' };
+      case 'message': return { title: d.name || 'הודעה חדשה', body: d.preview || '' };
+      default: return null;
+    }
+  }
+
+  /** A pop-up to the agents (null = every human agent) who have the app installed and are not looking at the dashboard right now. */
+  pushNotice(agentIds, data) {
+    const text = this.pushText(data);
+    if (!text || !data.convId) return;
+    this.ctx.waitUntil(this.pushTo(agentIds, { ...text, tag: `conv-${data.convId}`, url: `/admin/#/c/${data.convId}`, kind: data.kind }).catch(e => console.error('push', e?.message || e)));
+  }
+
+  async pushTo(agentIds, payload, { force = false } = {}) {
+    let subs = this.q(`SELECT s.* FROM push_subs s JOIN agents a ON a.id = s.agent_id WHERE a.disabled = 0 AND a.kind = 'human'`);
+    if (agentIds) subs = subs.filter(s => agentIds.includes(s.agent_id));
+    if (!force) {
+      const live = this.connectedAgentIds(); // an open dashboard already shows it (with a sound and a toast)
+      subs = subs.filter(s => !live.has(s.agent_id));
+    }
+    if (!subs.length) return 0;
+    const vapid = await this.vapid();
+    let sent = 0;
+    for (const s of subs) {
+      try {
+        const status = await webpush.sendPush({ endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth }, payload, vapid, { subject: `mailto:${String(this.env.MAIL_FROM || '').match(/<([^>]+)>/)?.[1] || 'support@reembir.com'}`, topic: payload.tag ? String(payload.tag).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) : '' });
+        if (status === 404 || status === 410) this.run('DELETE FROM push_subs WHERE endpoint = ?', s.endpoint);
+        else if (status >= 200 && status < 300) sent++;
+      } catch (e) { console.error('push send', e?.message || e); }
+    }
+    return sent;
   }
 
   broadcastVisitors(data) {
@@ -896,6 +959,14 @@ export class ChatHub extends DurableObject {
   deliver(conv, msg) {
     const out = this.msgOut(msg);
     this.broadcastAgents({ t: 'message', convId: conv.id, message: out });
+    // a customer writes in a chat that a person has: that person is told even when the app is closed
+    if (msg.sender_type === 'visitor' && (msg.kind === 'text' || msg.kind === 'file') && conv.assigned_agent_id && !conv.demo) {
+      const holder = this.one(`SELECT kind FROM agents WHERE id = ?`, conv.assigned_agent_id);
+      if (holder?.kind === 'human') {
+        const who = this.one('SELECT name FROM visitors WHERE id = ?', conv.visitor_id);
+        this.pushNotice([conv.assigned_agent_id], { kind: 'message', convId: conv.id, name: who?.name || 'לקוח', preview: msg.kind === 'file' ? `📎 ${msg.body}` : String(msg.body || '').slice(0, 140) });
+      }
+    }
     if (this.visibleToVisitor(msg)) this.sendToVisitor(conv.visitor_id, { t: 'message', convId: conv.id, message: this.visitorMsgOut(msg) });
     this.broadcastConv(conv.id);
   }
@@ -1422,6 +1493,35 @@ export class ChatHub extends DurableObject {
       });
     }
 
+    // ---------- the installed app: push notifications ----------
+    if (path === 'push/key' && method === 'GET') {
+      return json({ key: (await this.vapid()).pub, count: this.one('SELECT COUNT(*) AS n FROM push_subs WHERE agent_id = ?', me.id).n });
+    }
+    if (path === 'push/subscribe' && method === 'POST') {
+      const b = await readJson(request);
+      const sub = b.subscription || {};
+      const endpoint = String(sub.endpoint || '');
+      const p256dh = String(sub.keys?.p256dh || ''), auth = String(sub.keys?.auth || '');
+      if (!/^https:\/\//.test(endpoint) || endpoint.length > 1000 || !p256dh || !auth) throw new HttpError(400, 'bad_subscription', 'ההרשמה להתראות לא תקינה');
+      if (this.one('SELECT COUNT(*) AS n FROM push_subs WHERE agent_id = ?', me.id).n >= 10 && !this.one('SELECT 1 AS x FROM push_subs WHERE endpoint = ?', endpoint)) {
+        this.run('DELETE FROM push_subs WHERE endpoint = (SELECT endpoint FROM push_subs WHERE agent_id = ? ORDER BY created_at LIMIT 1)', me.id);
+      }
+      this.run(`INSERT INTO push_subs (endpoint, agent_id, p256dh, auth, ua, created_at) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(endpoint) DO UPDATE SET agent_id = excluded.agent_id, p256dh = excluded.p256dh, auth = excluded.auth, ua = excluded.ua`,
+        endpoint, me.id, p256dh, auth, cleanLine(request.headers.get('user-agent') || '', 200), Date.now());
+      return json({ ok: true });
+    }
+    if (path === 'push/unsubscribe' && method === 'POST') {
+      const b = await readJson(request);
+      this.run('DELETE FROM push_subs WHERE endpoint = ? AND agent_id = ?', String(b.endpoint || ''), me.id);
+      return json({ ok: true });
+    }
+    if (path === 'push/test' && method === 'POST') {
+      this.rateLimit(`pushtest:${me.id}`, 6, 10 * MIN);
+      const sent = await this.pushTo([me.id], { title: 'בדיקת התראות ✅', body: 'ההתראות עובדות במכשיר הזה', tag: 'push-test', url: '/admin/', kind: 'test' }, { force: true });
+      return json({ ok: true, sent });
+    }
+
     if (path === 'me' && method === 'POST') {
       const b = await readJson(request);
       const name = b.name !== undefined ? cleanLine(b.name, 60) || me.name : me.name;
@@ -1783,6 +1883,7 @@ export class ChatHub extends DurableObject {
       }
       if (disabled) {
         this.run('DELETE FROM sessions WHERE agent_id = ?', a.id);
+        this.run('DELETE FROM push_subs WHERE agent_id = ?', a.id);
         for (const ws of this.sockets(`a:${a.id}`)) { try { ws.close(4001, 'disabled'); } catch {} }
       }
       this.broadcastAgents({ t: 'agents', agents: this.listAgents() });
@@ -1837,6 +1938,7 @@ export class ChatHub extends DurableObject {
       this.run(`UPDATE conversations SET assigned_agent_id = NULL WHERE assigned_agent_id = ?`, a.id);
       this.run('DELETE FROM sessions WHERE agent_id = ?', a.id);
       this.run('DELETE FROM tokens WHERE agent_id = ?', a.id);
+      this.run('DELETE FROM push_subs WHERE agent_id = ?', a.id);
       this.run('DELETE FROM agents WHERE id = ?', a.id);
       for (const ws of this.sockets(`a:${a.id}`)) { try { ws.close(4001, 'deleted'); } catch {} }
       this.broadcastAgents({ t: 'agents', agents: this.listAgents() });

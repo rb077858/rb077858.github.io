@@ -722,3 +722,63 @@ ul.how svg, ol.how svg { vertical-align: -2px; color: var(--brand); }
 /* a question from a colleague that waits for me */
 .ask-strip { background: #fff3c4; color: #6b4e00; border-radius: 8px; padding: 4px 8px; margin: 4px 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asks-banner { display: flex; align-items: center; gap: 10px; background: #fff3c4; color: #6b4e00; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; border-bottom: 1px solid #f0d77a; }
+
+/* =====================================================================
+   The installed app (html.pwa): its own look, closer to a phone app than to a web page.
+   Floating tab bar, card-style chats, a deeper green header, and no browser-ish behaviour.
+   ===================================================================== */
+html.pwa, html.pwa body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+html.pwa .btn, html.pwa .nav-btn, html.pwa .conv, html.pwa .tabs button, html.pwa .item { -webkit-user-select: none; user-select: none; }
+.install-banner { background: linear-gradient(135deg, var(--brand-soft), transparent); }
+
+@media (max-width: 820px) {
+  html.pwa body { background: var(--bg); }
+  /* the list header: a green app bar that reaches under the status bar */
+  html.pwa .list-head { background: linear-gradient(160deg, #14c97f 0%, #007a4a 100%); color: #fff; padding: calc(14px + env(safe-area-inset-top)) 16px 14px; border-radius: 0 0 26px 26px; box-shadow: 0 10px 24px -14px rgba(0, 90, 55, .6); position: relative; z-index: 2; }
+  html.pwa .list-head h2 { color: #fff; font-size: 21px; margin-bottom: 12px; }
+  html.pwa .list-head h2 .count { background: rgba(255, 255, 255, .22); color: #fff; }
+  html.pwa .list-head .icon-btn { color: #fff; }
+  html.pwa .search .input { background: rgba(255, 255, 255, .95); color: #13201a; border-radius: 14px; height: 42px; box-shadow: 0 4px 12px -6px rgba(0, 0, 0, .35); }
+  html.pwa .search svg { color: #6d7d75; }
+  html.pwa .tabs { border-bottom: 0; padding: 12px 10px 4px; gap: 8px; }
+  html.pwa .tabs button { flex: 0 0 auto; border-radius: 999px; padding: 8px 14px; font-size: 13.5px; background: var(--surface); border: 1px solid var(--line); }
+  html.pwa .tabs button.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+  html.pwa .tabs button.on::after { display: none; }
+  html.pwa .tabs button.on .count { background: rgba(255, 255, 255, .25); }
+
+  /* chats as cards */
+  html.pwa .conv-list { padding: 8px 12px 96px; display: flex; flex-direction: column; gap: 8px; }
+  html.pwa .conv { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 14px; box-shadow: var(--shadow-sm); }
+  html.pwa .conv.unread { border-color: color-mix(in srgb, var(--brand) 45%, var(--line)); background: color-mix(in srgb, var(--brand) 5%, var(--surface)); }
+  html.pwa .conv:active { transform: scale(.985); }
+  html.pwa .conv.waiting::before { inset-inline-start: 0; top: 18px; bottom: 18px; }
+
+  /* the tab bar floats above the content, like a dock */
+  html.pwa .app { position: relative; }
+  html.pwa .rail { position: fixed; z-index: 40; inset-inline: 12px; bottom: calc(10px + env(safe-area-inset-bottom)); width: auto; padding: 5px 6px; border: 1px solid var(--line); border-radius: 24px; background: color-mix(in srgb, var(--surface) 88%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: 0 14px 34px -12px rgba(8, 40, 26, .45); }
+  html.pwa .nav-btn { height: 54px; border-radius: 18px; }
+  html.pwa .nav-btn.on { background: var(--brand); }
+  html.pwa .nav-btn.on, html.pwa .nav-btn.on .lbl { color: #fff; }
+  html.pwa .nav-btn.on .count { border-color: var(--brand); }
+  /* inside a chat the dock steps aside, so the conversation and the composer own the screen */
+  html.pwa:has(.inbox.has-conv) .rail { display: none; }
+  html.pwa .main { padding-bottom: 0; }
+  html.pwa .inbox:not(.has-conv) { padding-bottom: 0; }
+
+  html.pwa .thread-head { background: var(--surface); border-bottom: 1px solid var(--line); box-shadow: 0 6px 18px -14px rgba(0, 0, 0, .4); }
+  html.pwa .messages { background: color-mix(in srgb, var(--brand) 3%, var(--bg)); }
+  html.pwa .composer-wrap { padding: 6px 10px calc(8px + env(safe-area-inset-bottom)); }
+  html.pwa .composer { border-radius: 24px; }
+  html.pwa .composer .send { border-radius: 999px; }
+  html.pwa .modal, html.pwa .modal.wide { border-radius: 28px 28px 0 0; }
+}
+
+/* the app in its own window on a computer: a deeper rail */
+@media (min-width: 821px) {
+  html.pwa .rail { background: linear-gradient(180deg, #0b3d25, #06281a); border-inline-end: 0; }
+  html.pwa .rail .nav-btn { color: rgba(255, 255, 255, .72); }
+  html.pwa .rail .nav-btn:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+  html.pwa .rail .nav-btn.on { background: rgba(255, 255, 255, .16); color: #fff; }
+  html.pwa .rail .nav-btn.on::before { background: #14c97f; }
+  html.pwa .rail .nav-btn .count { border-color: #0b3d25; }
+}

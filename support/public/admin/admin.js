@@ -339,6 +339,7 @@ function desktopNotify(title, body, convId) {
 function updateTitle() {
   const n = (S.counts.asks || 0) + (S.counts.unread || 0);
   document.title = `${n ? `(${n}) ` : ''}מוקד הצ׳אט · ${S.settings?.site_name || 'reem.bi'}`;
+  try { if (n) navigator.setAppBadge?.(n); else navigator.clearAppBadge?.(); } catch { /* no badge on this device */ }
 }
 
 // =============================================================================
@@ -454,6 +455,85 @@ async function renderSetPassword(token) {
 // Boot
 // =============================================================================
 
+// =============================================================================
+// The installed app: install button, push notifications (also when the app is closed), icon badge
+// =============================================================================
+
+const PWA = { deferred: null };
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if (isStandalone()) document.documentElement.classList.add('pwa');
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); PWA.deferred = e; try { renderInboxBanner(); } catch { /* not drawn yet */ } });
+window.addEventListener('appinstalled', () => { PWA.deferred = null; document.documentElement.classList.add('pwa'); try { renderInboxBanner(); } catch { /* not drawn yet */ } });
+const canInstall = () => !isStandalone() && !!(PWA.deferred || isIOS);
+
+async function installApp() {
+  if (PWA.deferred) {
+    PWA.deferred.prompt();
+    try { await PWA.deferred.userChoice; } catch { /* closed */ }
+    PWA.deferred = null;
+    renderInboxBanner();
+  } else if (isIOS) {
+    toast({ title: 'התקנה באייפון', text: 'ב-Safari: לחצו על כפתור השיתוף ואז "הוספה למסך הבית". אחרי זה אפשר להפעיל התראות מתוך האפליקציה.', ic: 'download', ms: 14000 });
+  }
+}
+
+if (navigator.serviceWorker && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin/' }).catch(() => { /* no app features then */ });
+  // a tap on a notification while the app is open: go to that chat
+  navigator.serviceWorker.addEventListener('message', e => {
+    const m = e.data?.t === 'open' && String(e.data.url || '').match(/#\/(.+)$/);
+    if (m) go(m[1]);
+  });
+}
+
+const pushSupported = () => !!navigator.serviceWorker && 'PushManager' in window && 'Notification' in window;
+const keyBytes = b64 => { const s = b64.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(s + '='.repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0)); };
+const sameKey = (buf, b64) => { if (!buf) return false; const a = new Uint8Array(buf), b = keyBytes(b64); return a.length === b.length && a.every((v, i) => v === b[i]); };
+
+/** Register this device for push (idempotent), so that a new chat reaches the phone even when the app is closed. */
+async function syncPush(loud = false) {
+  if (!pushSupported() || Notification.permission !== 'granted') return false;
+  try {
+    const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('no service worker')), 8000))]);
+    const { key } = await api('a/push/key');
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && !sameKey(sub.options?.applicationServerKey, key)) { await sub.unsubscribe(); sub = null; }
+    sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+    await api('a/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+    S.pushOn = true;
+    return true;
+  } catch (e) {
+    if (loud) toastError(e);
+    return false;
+  }
+}
+
+async function enablePush() {
+  if (!('Notification' in window)) return;
+  if (Notification.permission !== 'granted') await Notification.requestPermission();
+  if (Notification.permission === 'granted') {
+    const ok = await syncPush(true);
+    if (ok) toast({ title: 'ההתראות פעילות ✅', text: pushSupported() ? 'תקבלו התראה על שיחות חדשות גם כשהאפליקציה סגורה.' : '', ic: 'bell', ms: 5000 });
+  }
+}
+
+async function dropPush() {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration('/admin/');
+    const sub = await reg?.pushManager.getSubscription();
+    if (sub) { await api('a/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {}); await sub.unsubscribe(); }
+  } catch { /* nothing to drop */ }
+}
+
+async function testPush() {
+  try {
+    if (!S.pushOn && !(await syncPush(true))) return;
+    const r = await api('a/push/test', { method: 'POST' });
+    toast({ title: r.sent ? 'נשלחה התראת בדיקה' : 'לא נשלחה התראה', text: r.sent ? 'היא אמורה להגיע בעוד רגע, גם אם תעברו לאפליקציה אחרת.' : 'המכשיר הזה לא רשום להתראות. נסו להפעיל אותן מחדש.', kind: r.sent ? '' : 'error', ic: 'bell', ms: 6000 });
+  } catch (e) { toastError(e); }
+}
+
 async function boot() {
   window.onhashchange = () => { if (!S.me) boot(); };
   const m = location.hash.match(/^#\/password\/(.+)$/);
@@ -478,6 +558,7 @@ async function startApp() {
   connectWs();
   window.onhashchange = route;
   route();
+  if ('Notification' in window && Notification.permission === 'granted') syncPush(false); // a new session or a new browser: register again, silently
 }
 
 // =============================================================================
@@ -819,10 +900,12 @@ function meMenu(anchor) {
     h('button', { class: 'item', onclick: () => { closePop(); setStatus('away'); } }, h('span', { class: 'pres away', style: { width: '10px', height: '10px', borderRadius: '50%', display: 'inline-block' } }), 'לא זמין/ה', S.me.status === 'away' ? h('span', { class: 'check' }, icon('check', 16)) : null),
     h('div', { class: 'sep' }),
     popItem('user', 'הפרופיל שלי', profileModal),
-    'Notification' in window && Notification.permission !== 'granted' ? popItem('bell', 'הפעלת התראות בדפדפן', () => Notification.requestPermission().then(renderInboxBanner)) : null,
+    canInstall() ? popItem('download', 'התקנת האפליקציה', installApp) : null,
+    'Notification' in window && Notification.permission !== 'granted' ? popItem('bell', 'הפעלת התראות', () => enablePush().then(renderInboxBanner)) : null,
+    pushSupported() && Notification.permission === 'granted' ? popItem('bell', 'שליחת התראת בדיקה', testPush) : null,
     popItem(theme === 'dark' ? 'sun' : 'moon', theme === 'dark' ? 'מצב בהיר' : 'מצב כהה', () => setTheme(theme === 'dark' ? 'light' : 'dark')),
     h('div', { class: 'sep' }),
-    popItem('logout', 'התנתקות', async () => { await api('auth/logout', { method: 'POST' }); location.href = '/admin/'; }, 'danger'),
+    popItem('logout', 'התנתקות', async () => { await dropPush(); await api('auth/logout', { method: 'POST' }); location.href = '/admin/'; }, 'danger'),
   ], { align: 'start' });
 }
 
@@ -936,9 +1019,14 @@ function renderInboxBanner() {
     slot.append(h('div', { class: 'asks-banner', onclick: () => { S.inbox.view = 'asks'; localStorage.setItem('chat_admin_view', 'asks'); renderTabs(); loadList(); renderInboxBanner(); } },
       icon('help', 16), h('span', { class: 'grow' }, S.counts.asks === 1 ? 'עמית שואל אותך שאלה, והיא מחכה לתשובה' : `${S.counts.asks} שאלות מעמיתים מחכות לתשובה שלך`), h('span', { class: 'link-btn' }, 'הצגה')));
   }
+  if (canInstall() && !localStorage.getItem('chat_admin_install_dismissed')) {
+    slot.append(h('div', { class: 'notif-banner install-banner' }, icon('download'), h('span', { class: 'grow' }, 'התקינו את המוקד כאפליקציה: פתיחה מהירה מהמסך הראשי והתראות על שיחות חדשות גם כשהוא סגור'),
+      h('button', { class: 'btn sm primary', onclick: installApp }, 'התקנה'),
+      h('button', { class: 'icon-btn', 'aria-label': 'סגירה', onclick: () => { localStorage.setItem('chat_admin_install_dismissed', '1'); renderInboxBanner(); } }, icon('x'))));
+  }
   if (!('Notification' in window) || Notification.permission !== 'default' || localStorage.getItem('chat_admin_notif_dismissed')) return;
-  slot.append(h('div', { class: 'notif-banner' }, icon('bell'), h('span', { class: 'grow' }, 'רוצים לקבל התראה על הודעות חדשות גם כשהלשונית ברקע?'),
-    h('button', { class: 'btn sm primary', onclick: () => Notification.requestPermission().then(renderInboxBanner) }, 'הפעלת התראות'),
+  slot.append(h('div', { class: 'notif-banner' }, icon('bell'), h('span', { class: 'grow' }, 'רוצים לקבל התראה על הודעות חדשות גם כשהלשונית ברקע או האפליקציה סגורה?'),
+    h('button', { class: 'btn sm primary', onclick: () => enablePush().then(renderInboxBanner) }, 'הפעלת התראות'),
     h('button', { class: 'icon-btn', onclick: () => { localStorage.setItem('chat_admin_notif_dismissed', '1'); renderInboxBanner(); } }, icon('x'))));
 }
 
