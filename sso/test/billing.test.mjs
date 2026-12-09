@@ -405,6 +405,15 @@ test('Bit: the admin adds a customer who pays by Bit, renews by hand; the custom
   const ov = await (await admin('/api/admin/stats')).json();
   assert.equal(ov.billing.by_site.filter(x => x.site_id === 'timlul').reduce((n, x) => n + x.n, 0), others + 1, 'and in the overview');
 
+  // stopped by mistake: back to active as it was, no payment recorded
+  let cr = await (await admin(`/api/admin/subscriptions/${encodeURIComponent(row.id)}/cancel`, {})).json();
+  assert.equal(cr.subscriptions.find(x => x.id === row.id).status, 'CANCELLED');
+  const paidUntil = cr.subscriptions.find(x => x.id === row.id).paid_until;
+  const gross0 = cr.stats.collected_30d[0].gross;
+  cr = await (await admin(`/api/admin/subscriptions/${encodeURIComponent(row.id)}/reactivate`, {})).json();
+  const back = cr.subscriptions.find(x => x.id === row.id);
+  assert.ok(back.status === 'ACTIVE' && back.paid_until === paidUntil && cr.stats.collected_30d[0].gross === gross0);
+
   // "paid" again: a month more from the end of the paid one
   r = await admin(`/api/admin/subscriptions/${encodeURIComponent(row.id)}/paid`, { months: 1 });
   assert.equal(r.status, 200);

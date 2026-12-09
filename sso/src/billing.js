@@ -880,6 +880,19 @@ export async function adminBitUndo(request, env, h, id) {
   return adminSiteBilling(request, env, h, sub.site_id);
 }
 
+/** Admin: put a stopped Bit subscription back to active as it is (same paid-until date), without recording a payment. */
+export async function adminBitReactivate(request, env, h, id) {
+  await h.requireAdmin(request, env);
+  await ensureBillingSchema(env);
+  const sub = await env.DB.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first();
+  if (!sub || !isBit(sub.id)) throw new HttpError(404, 'not_found', 'מנוי הביט לא נמצא');
+  const other = await env.DB.prepare("SELECT 1 FROM subscriptions WHERE user_id = ? AND site_id = ? AND status = 'ACTIVE' AND id != ?").bind(sub.user_id, sub.site_id, id).first();
+  if (other) throw new HttpError(400, 'has_plan', 'ללקוח הזה כבר יש מנוי פעיל אחר');
+  await env.DB.prepare("UPDATE subscriptions SET status = 'ACTIVE', reminded_until = 0, updated_at = ? WHERE id = ?").bind(now(), id).run();
+  if ((sub.paid_until || 0) > now()) await setAccessPlan(env, sub.user_id, sub.site_id, sub.plan_id, sub.paid_until);
+  return adminSiteBilling(request, env, h, sub.site_id);
+}
+
 /** Admin: whether the customer gets an email a few days before the paid month ends. */
 export async function adminBitRemind(request, env, h, id) {
   await h.requireAdmin(request, env);

@@ -2566,6 +2566,7 @@
             <div class="sub-actions">
             ${s.bit && s.last_payment ? `<button class="btn btn-outline btn-sm" data-bit-undo="${esc(s.id)}" data-info="${esc(money(s.last_payment.amount, s.currency) + ' מ-' + fmtDate(s.last_payment.ts))}">ביטול תשלום אחרון</button>` : ''}
             ${s.bit ? `<button class="btn btn-outline btn-sm" data-bit-remind="${esc(s.id)}" data-on="${s.remind ? '' : '1'}" title="מייל ללקוח 3 ימים לפני סוף החודש ששולם">${s.remind ? '✉️ תזכורת: פעילה' : '✉️ תזכורת: כבויה'}</button>` : ''}
+            ${s.bit && s.status !== 'ACTIVE' ? `<button class="btn btn-outline btn-sm" data-bit-reactivate="${esc(s.id)}" title="מחזיר לפעיל בלי לרשום תשלום ובלי לשנות את התאריך">החזרה לפעיל</button>` : ''}
             ${s.bit ? `<button class="btn btn-primary btn-sm" data-bit-paid="${esc(s.id)}" data-who="${esc(s.name || s.email)}" data-price="${s.price || 0}" data-cur="${esc(s.currency || 'ILS')}">שולם ✓</button>` : ''}
             ${s.status === 'ACTIVE' ? `<button class="btn btn-outline btn-sm" ${s.bit ? 'data-bit="1" ' : ''}data-cancel-sub="${esc(s.id)}">ביטול המנוי</button>` : ''}
             </div>
@@ -2605,6 +2606,13 @@
       const r = await act(e.submitter, () => api(`/api/admin/sites/${encodeURIComponent(site.id)}/bit`, { email: f.email.value.trim(), plan_id: f.plan_id.value, price: f.price.value, remind: f.remind.checked }), 'המנוי בביט נוסף ✓');
       if (r) { sv.billing = r; siteSubs(body, site); }
     };
+    $$('[data-bit-reactivate]', body).forEach(x => {
+      x.onclick = async () => {
+        if (!confirm('להחזיר את המנוי לפעיל? לא יירשם תשלום, והתאריך "משולם עד" נשאר כמו שהוא.')) return;
+        const r = await act(x, () => api(`/api/admin/subscriptions/${encodeURIComponent(x.dataset.bitReactivate)}/reactivate`, {}), 'המנוי חזר לפעיל ✓');
+        if (r) { sv.billing = r; siteSubs(body, site); }
+      };
+    });
     $$('[data-bit-undo]', body).forEach(x => {
       x.onclick = async () => {
         if (!confirm(`לבטל את התשלום האחרון (${x.dataset.info})? הוא יוצא מההכנסות, והמנוי חוזר לתאריך שהיה לפניו.`)) return;
