@@ -101,6 +101,16 @@ reembir.com/neverlost  ──(1) "התחברות"──►  login.reembir.com  (
 3. **Authorized JavaScript origins:** `https://login.reembir.com`
 4. את ה-**Client ID** שומרים כ-`GOOGLE_CLIENT_ID`. (אין צורך ב-Client secret.)
 
+### 5א. reCAPTCHA (בדיקה שקטה ברקע)
+
+reCAPTCHA v3: גוגל נותנת ציון לכל בקשה בלי חידה ובלי תיבת סימון. הציון נבדק בהרשמה, בהתחברות עם סיסמה, בקישור קסם, באיפוס סיסמה, בשליחה חוזרת של מייל אימות ובשליחת SMS לאימות טלפון.
+
+1. https://www.google.com/recaptcha/admin ← **Create** ← סוג **reCAPTCHA v3** ← Domains: `login.reembir.com`.
+2. את ה-**Site key** שומרים ב-Worker של reem-sso כמשתנה `RECAPTCHA_SITE_KEY`, ואת ה-**Secret key** כסוד `RECAPTCHA_SECRET`.
+3. אופציונלי: `RECAPTCHA_MIN_SCORE` (ברירת מחדל 0.5). עד ששני המפתחות מוגדרים, הבדיקה כבויה.
+- אם גוגל לא זמינה, הבקשה עוברת (אין נעילה של כולם בגלל תקלה אצלה).
+- המנהל הראשי (`admin@reembir.com`, או `PRIMARY_ADMIN`) מגיע אחרי התחברות ישר לדשבורד. את הגדרות החשבון שלו (סיסמה, Passkeys) פותחים מ"החשבון שלי" בדשבורד.
+
 ### 5ב. אימות טלפון ב-SMS (Firebase)
 כל משתמש מאמת מספר טלפון בקוד ב-SMS. ה-SMS נשלח ונבדק על ידי Firebase, והשרת שלנו מקבל ממנו הוכחה חתומה, בודק אותה ושומר את המספר. מספר אחד משויך לחשבון אחד.
 

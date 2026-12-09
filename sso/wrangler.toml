@@ -43,6 +43,9 @@ MAIL_FROM = "reem.bi <no-reply@reembir.com>"
 #   RESEND_API_KEY            from resend.com, used to send the emails
 #   FIREBASE_SERVICE_ACCOUNT  (optional) service-account JSON for sites that use Firebase (NeverLost)
 #   FIREBASE_API_KEY, FIREBASE_PROJECT_ID  (plain variables) for phone verification by SMS; README → 5ב.
+#   RECAPTCHA_SITE_KEY (variable), RECAPTCHA_SECRET (secret)  reCAPTCHA v3 on sign-up, sign-in, magic link, password reset, phone SMS. README → 5ג.
+#   RECAPTCHA_MIN_SCORE       (optional) 0 to 1, default 0.5
+#   PRIMARY_ADMIN             (optional) the one admin who lands in the dashboard after signing in; default admin@reembir.com
 #   PHONE_COUNTRIES           (optional) dialling prefixes that may verify, e.g. +972
 #   WHATSAPP_VERIFY_TOKEN, WHATSAPP_APP_SECRET  (secrets) for the WhatsApp Cloud API webhook, see src/whatsapp.js
 #   PAYPAL_CLIENT_ID          PayPal REST app "Client ID" (payment requests)

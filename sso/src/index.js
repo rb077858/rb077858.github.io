@@ -26,6 +26,7 @@ import * as affiliate from './affiliate.js';
 import * as email from './email.js';
 import * as maintenance from './maintenance.js';
 import * as phone from './phone.js';
+import * as captcha from './captcha.js';
 import * as whatsapp from './whatsapp.js';
 
 const PORTAL_SESSION_TTL = 60 * 60 * 24 * 30; // 30 days
@@ -57,6 +58,8 @@ function publicUser(env, u) {
     has_password: !!u.password_hash,
     google: !!u.google_sub,
     is_admin: isAdmin(env, u),
+    // The main admin goes straight to the dashboard after signing in (their account page: /?account=1).
+    is_primary_admin: isAdmin(env, u) && String(u.email).toLowerCase() === String(env.PRIMARY_ADMIN || 'admin@reembir.com').toLowerCase(),
     created_at: u.created_at,
   };
 }
@@ -111,6 +114,14 @@ async function ensureMigrations(env) {
       if (!/duplicate column/i.test(String(e?.message || e))) throw e;
     }
   }
+  // Once: every site now lets an unverified user in with no plan at all (it used to close the door on them).
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)').run();
+    if (!(await env.DB.prepare("SELECT 1 FROM system_settings WHERE key = 'phone_gate_default_v2'").first())) {
+      await env.DB.prepare("UPDATE sites SET phone_gate = 'any_plan', phone_gate_plans = '[]'").run();
+      await env.DB.prepare("INSERT INTO system_settings (key, value, updated_at) VALUES ('phone_gate_default_v2', '1', ?)").bind(now()).run();
+    }
+  } catch (e) { console.error('phone gate default', e.message); }
   // one number, one account
   try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS users_phone ON users(phone) WHERE phone IS NOT NULL').run(); } catch (e) { console.error('phone index', e.message); }
   migrated = true;
@@ -1175,7 +1186,7 @@ function route(method, path) {
   };
   let p;
   const R = {
-    'GET /api/config': async (req, env) => json({ google_client_id: env.GOOGLE_CLIENT_ID || '', dev: env.DEV === '1', maintenance: await maintenance.publicInfo(env), firebase: phone.firebaseConfig(env) }),
+    'GET /api/config': async (req, env) => json({ google_client_id: env.GOOGLE_CLIENT_ID || '', dev: env.DEV === '1', maintenance: await maintenance.publicInfo(env), firebase: phone.firebaseConfig(env), recaptcha: captcha.siteKey(env) }),
     'GET /api/whatsapp/webhook': (r, e) => whatsapp.verify(r, e),
     'POST /api/whatsapp/webhook': (r, e) => whatsapp.receive(r, e),
     'POST /api/phone/start': (r, e) => phone.start(r, e, H),
@@ -1432,6 +1443,7 @@ export default {
       await maintenanceGuard(request, env, path, isSiteRoute);
       const handler = route(request.method, path);
       if (!handler) throw new HttpError(404, 'not_found', 'לא נמצא');
+      await captcha.guard(request, env, path);
       const res = await handler(request, env);
       for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
       return res;

@@ -27,10 +27,33 @@
     el.textContent = text || '';
   }
 
+  // reCAPTCHA v3 (works in the background, nothing to click): a token is asked for right before the sensitive calls.
+  const CAPTCHA_ACTIONS = { '/api/auth/register': 'register', '/api/auth/login': 'login', '/api/auth/magic': 'magic', '/api/auth/forgot': 'forgot', '/api/auth/verify/resend': 'resend', '/api/phone/start': 'phone' };
+  let recaptchaReady = null;
+  function loadRecaptcha() {
+    if (!config || !config.recaptcha) return Promise.resolve(false);
+    if (!recaptchaReady) {
+      recaptchaReady = new Promise(resolve => {
+        const s = document.createElement('script');
+        s.src = 'https://www.google.com/recaptcha/api.js?render=' + encodeURIComponent(config.recaptcha);
+        s.async = true;
+        s.onload = () => window.grecaptcha.ready(() => resolve(true));
+        s.onerror = () => resolve(false);
+        document.head.appendChild(s);
+      });
+    }
+    return recaptchaReady;
+  }
+  async function captchaToken(action) {
+    try { return (await loadRecaptcha()) ? await window.grecaptcha.execute(config.recaptcha, { action }) : ''; } catch { return ''; }
+  }
+
   async function api(path, body, method) {
+    const headers = body ? { 'content-type': 'application/json' } : {};
+    if (body && CAPTCHA_ACTIONS[path] && config && config.recaptcha) headers['x-captcha'] = await captchaToken(CAPTCHA_ACTIONS[path]);
     const res = await fetch(path, {
       method: method || (body ? 'POST' : 'GET'),
-      headers: body ? { 'content-type': 'application/json' } : {},
+      headers,
       body: body ? JSON.stringify(body) : undefined,
       credentials: 'same-origin',
     });
@@ -247,8 +270,8 @@
     $('phone-lead').textContent = opts.force
       ? 'כדי להמשיך להשתמש באתר הזה צריך לאמת מספר טלפון. נשלח אליכם SMS עם קוד, פעם אחת.'
       : ph.blocked
-      ? 'עוד לא אימתם טלפון, ולכן חלק מהאתרים והתוכניות לא זמינים לכם. נשלח אליכם SMS עם קוד, פעם אחת.'
-      : ph.days_left ? `נשלח אליכם SMS עם קוד, פעם אחת. נשארו ${ph.days_left} ימים לאמת, ואחרי זה חלק מהאתרים והתוכניות ייחסמו עד האימות.` : 'נשלח אליכם SMS עם קוד, פעם אחת.';
+      ? 'עוד לא אימתם טלפון, ולכן חלק מהאתרים לא יעבדו לכם. נשלח אליכם SMS עם קוד, פעם אחת.'
+      : ph.days_left ? `נשלח אליכם SMS עם קוד, פעם אחת. נשארו ${ph.days_left} ימים לאמת, ואחרי זה חלק מהאתרים לא יעבדו עד האימות.` : 'נשלח אליכם SMS עם קוד, פעם אחת.';
     const later = $('phone-later');
     later.hidden = !!opts.force && !opts.back;
     later.textContent = opts.back ? 'חזרה' : 'אחר כך';
@@ -763,8 +786,8 @@
     btn.onclick = () => showPhone(ph, loadAccount, { back: loadAccount });
     $('phone-status').innerHTML = ph.verified ? `<b>מאומת ✓</b> <span class="meta" dir="ltr">${esc(ph.phone || '')}</span>`
       : ph.skipped ? 'הוחרגתם מאימות טלפון'
-      : ph.blocked ? '<b>חלק מהאתרים והתוכניות חסומים עד שתאמתו טלפון.</b>'
-      : ph.required ? `עוד לא אימתם טלפון. נשארו ${ph.days_left} ימים, ואחרי זה חלק מהאתרים והתוכניות ייחסמו עד האימות.` : 'לא נדרש';
+      : ph.blocked ? '<b>חלק מהאתרים לא יעבדו עד שתאמתו טלפון.</b>'
+      : ph.required ? `עוד לא אימתם טלפון. נשארו ${ph.days_left} ימים, ואחרי זה חלק מהאתרים לא יעבדו עד האימות.` : 'לא נדרש';
   }
 
   async function loadAccount() {
@@ -781,6 +804,11 @@
       sessionStorage.removeItem('sso:return');
       if (user.is_admin) return location.replace(back);
     }
+    // The main admin lands in the dashboard; their own account settings are one click away from there (/?account=1).
+    if (new URLSearchParams(location.search).has('account')) { try { sessionStorage.setItem('sso:stay', '1'); } catch { /* nothing to remember */ } }
+    let stay = false;
+    try { stay = sessionStorage.getItem('sso:stay') === '1'; } catch { /* storage blocked */ }
+    if (user.is_primary_admin && !stay && !authz) return location.replace('/admin');
     history.replaceState(null, '', '/');
     $('account-chip').innerHTML = chipHtml(user);
     $('admin-link').hidden = !user.is_admin;

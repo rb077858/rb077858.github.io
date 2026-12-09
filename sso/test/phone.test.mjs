@@ -41,6 +41,7 @@ before(async () => {
   for (const s of schema.split(';').map(x => x.trim()).filter(Boolean)) await db.prepare(s).run();
   await db.prepare("INSERT INTO sites (id, name, url, redirect_uris, created_at) VALUES ('timlul', 'תמלולי', ?, ?, ?)").bind(SITE + '/', JSON.stringify([SITE + '/']), t0).run();
   await mf.dispatchFetch(BASE + '/api/config'); // the migrations
+  await db.prepare("UPDATE sites SET phone_gate = 'site'").run(); // these tests are about the closed door; the default (no plan) has its own test below
   const old = t0 - 30 * 86400;
   for (const [id, email] of [['u1', 'one@x.com'], ['u2', 'two@x.com'], ['u3', 'three@x.com']]) {
     await db.prepare('INSERT INTO users (id, email, name, created_at, email_verified) VALUES (?, ?, ?, ?, 1)').bind(id, email, id, old).run();
@@ -259,4 +260,23 @@ test('per site: what a blocked user may do (whole site, no plan at all, chosen p
   await siteSave({ phone_gate: 'any_plan' });
   assert.ok((await info('sadm')).access.phone_blocked === undefined);
   await siteSave({ phone_gate: 'site' });
+});
+
+test('the default for a site is: in, with no plan at all; existing sites were moved to it once', async () => {
+  await db.prepare("INSERT INTO sites (id, name, url, redirect_uris, created_at) VALUES ('fresh-site', 'x', ?, ?, ?)").bind(SITE + '/', JSON.stringify([SITE + '/']), t0).run();
+  const list = (await (await call('/api/admin/sites', { cookie: 'adm' })).json()).sites;
+  assert.equal(list.find(x => x.id === 'fresh-site').phone_gate, 'any_plan', 'a site nobody configured');
+  // the one-time move: a marker says it ran, and sites set to "closed" afterwards stay closed
+  assert.ok(await db.prepare("SELECT 1 FROM system_settings WHERE key = 'phone_gate_default_v2'").first());
+  assert.equal(list.find(x => x.id === 'timlul').phone_gate, 'site');
+  assert.equal((await (await call('/api/me', { cookie: 'p1' })).json()).user.is_primary_admin, false);
+});
+
+test('the main admin (admin@reembir.com only) is flagged; other admins are not', async () => {
+  await db.prepare("INSERT INTO users (id, email, name, created_at, email_verified) VALUES ('main', 'admin@reembir.com', 'Main', ?, 1)").bind(t0).run();
+  await db.prepare("INSERT INTO sessions (id, user_id, client_id, created_at, expires_at) VALUES (?, 'main', NULL, ?, ?)").bind(hash('pmain'), t0, t0 + 86400).run();
+  const me = async c => (await (await call('/api/me', { cookie: c })).json()).user;
+  assert.equal((await me('adm')).is_primary_admin, false, 'boss@x.com is an admin but not the main one');
+  // not an admin yet (ADMIN_EMAILS has only boss@x.com): not flagged either
+  assert.equal((await me('pmain')).is_primary_admin, false);
 });

@@ -83,14 +83,14 @@ export async function stateFor(env, user, isAdmin) {
 }
 
 // What a site does with someone whose time to verify the phone ran out (set per site in the dashboard):
-//   site      they cannot enter the site (the default, and how it always was)
-//   any_plan  they enter, but with no plan at all, not even the free one
+//   site      they cannot enter the site
+//   any_plan  they enter, but with no plan at all, not even the free one (the default)
 //   plans     they enter, but not with the listed plans (those plans are taken away for now)
 //   none      nothing changes for them
 export const GATES = ['site', 'any_plan', 'plans', 'none'];
 
 export function gateOf(site) {
-  const mode = GATES.includes(site && site.phone_gate) ? site.phone_gate : 'site';
+  const mode = GATES.includes(site && site.phone_gate) ? site.phone_gate : 'any_plan';
   let plans = [];
   try { plans = JSON.parse((site && site.phone_gate_plans) || '[]'); } catch { plans = []; }
   return { mode, plans: Array.isArray(plans) ? plans.map(String) : [] };

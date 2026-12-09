@@ -1349,9 +1349,9 @@
   }
 
   const PHONE_GATES = {
-    site: 'לא יכול להיכנס לאתר בכלל',
     any_plan: 'נכנס, אבל בלי אף תוכנית (גם לא החינמית)',
     plans: 'נכנס, אבל בלי התוכניות שאבחר',
+    site: 'לא יכול להיכנס לאתר בכלל',
     none: 'אין הגבלה, האתר פתוח לו',
   };
 
@@ -1372,8 +1372,8 @@
           <div><label>תוכנית למשתמשים חדשים</label><select name="default_plan"><option value="">ללא</option>${(site.plans || []).map(p => `<option value="${esc(p.id)}" ${site.default_plan === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
         </div>
         <label>משתמש שנגמר לו הזמן לאמת טלפון</label>
-        <select name="phone_gate">${Object.entries(PHONE_GATES).map(([k, l]) => `<option value="${k}" ${(site.phone_gate || 'site') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <div class="phone-gate-plans" ${(site.phone_gate || 'site') === 'plans' ? '' : 'hidden'} style="margin-top:8px">
+        <select name="phone_gate">${Object.entries(PHONE_GATES).map(([k, l]) => `<option value="${k}" ${(site.phone_gate || 'any_plan') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <div class="phone-gate-plans" ${(site.phone_gate || 'any_plan') === 'plans' ? '' : 'hidden'} style="margin-top:8px">
           ${(site.plans || []).length ? (site.plans || []).map(p => `<label style="display:inline-flex;align-items:center;gap:6px;margin-inline-end:14px"><input type="checkbox" name="phone_gate_plan" value="${esc(p.id)}" ${(site.phone_gate_plans || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('') : '<span class="hint">אין עדיין תוכניות באתר.</span>'}
         </div>
         <div class="hint">חל רק על מי שהאימות בטלפון נדרש ממנו והזמן נגמר (ראו "אימות טלפון" בסקירה). הוא תמיד יכול להתחבר ל-login.reembir.com ולנהל את החשבון, ולאמת. האתר מקבל <span class="mono ltr">access.phone_blocked</span>.</div>
@@ -3035,7 +3035,7 @@
       return;
     }
     if (!state.me.is_admin) {
-      $('#view').innerHTML = '<div class="panel center" style="max-width:420px;margin:40px auto"><h2 style="justify-content:center">אין הרשאת מנהל</h2><p class="hint">החשבון הזה לא מוגדר כמנהל.</p><a class="btn btn-outline" href="/">לחשבון שלי</a></div>';
+      $('#view').innerHTML = '<div class="panel center" style="max-width:420px;margin:40px auto"><h2 style="justify-content:center">אין הרשאת מנהל</h2><p class="hint">החשבון הזה לא מוגדר כמנהל.</p><a class="btn btn-outline" href="/?account=1">לחשבון שלי</a></div>';
       return;
     }
     $('#side-me').innerHTML = `${avatar(state.me)}<div class="who"><b>${esc(state.me.name)}</b><span>${esc(state.me.email)}</span></div>`;
