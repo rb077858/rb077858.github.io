@@ -2349,7 +2349,7 @@ export class ChatHub extends DurableObject {
     const turns = turnsFor(history, agent.lang || 'he', { hide: staffNames });
     // A colleague who answered the agent's question: if they approved something it asked about, the agent does it itself (see aiHandleAction).
     const approver = reason === 'note' ? this.colleagueNote(convId) : null;
-    if (reason === 'note') turns.push({ role: 'user', text: `[system note: a colleague wrote in the chat after your internal question (their note is above). If it answers you, tell the customer what you found out, as a new message in your own words. If it does not answer you yet, leave "reply" empty and keep waiting. If your question was whether you may give the customer something (a coupon, a gift, an upgrade, a pack, a payment request) and the colleague approved it, do it yourself now: put it in the matching field of this same reply, exactly as approved, and tell the customer in your own words. Never leave it for a colleague to send. If the colleague said no, do not give it, and tell the customer kindly.]` });
+    if (reason === 'note') turns.push({ role: 'user', text: `[system note: a colleague wrote in the chat after your internal question (their note is above). If it answers you, tell the customer what you found out, as a new message in your own words. If it does not answer you yet, leave "reply" empty and keep waiting. If your question was whether you may give the customer something (a coupon, a gift, an upgrade, a pack, a payment request) and the colleague approved it, the decision is made and final: do it now, in this same reply, in the matching field, exactly as approved (the amount or the terms the colleague set, if they changed them), and tell the customer it is done, in your own words. Do not hesitate, do not question or re-check the reason, do not ask again, do not add conditions and do not ask the customer for more details first. Never leave it for a colleague to send. Only if the colleague said no, do not give it, and tell the customer kindly. If the colleague asked you to tell the customer something and to transfer the chat to them, write exactly that message to the customer in "reply" and set "handoff": true: the chat is then transferred to that colleague, after the customer has read your message.]` });
     if (reason === 'timeout') turns.push({ role: 'user', text: `[system note: nobody answered your internal question within ${ai.wait_minutes || 10} minutes. Tell the customer in one short sentence that you are passing the chat to the team, and set "handoff": true.]` });
 
     for (let step = 0; step < 4; step++) {
@@ -2416,6 +2416,11 @@ export class ChatHub extends DurableObject {
 
       if (out.handoff) {
         await this.aiHandoff(this.one('SELECT * FROM conversations WHERE id = ?', convId), agent, reason === 'timeout' ? 'אף נציג לא ענה לשאלה של הנציג AI בזמן' : `${gv(agent, 'ביקש', 'ביקשה')} שנציג אנושי ימשיך`);
+        // a colleague's note asked for the chat to be handed to them: it really goes to them (the customer was told first, above)
+        if (reason === 'note' && approver) {
+          const now2 = this.one('SELECT * FROM conversations WHERE id = ?', convId);
+          if (now2 && now2.status === 'open' && now2.assigned_agent_id !== approver.id) this.assign(now2, approver.id, agent);
+        }
         return;
       }
       // It asked the team: it waits (an internal note from a colleague, or the waiting time ending, calls it again).
@@ -2448,7 +2453,7 @@ export class ChatHub extends DurableObject {
     const ask = this.one(`SELECT id FROM messages WHERE conv_id = ? AND kind = 'whisper' AND sender_type = 'agent' AND agent_id IN (SELECT id FROM agents WHERE kind = 'ai') AND meta LIKE '%"ask":true%' ORDER BY id DESC LIMIT 1`, convId);
     if (!ask) return null;
     const note = this.one(`SELECT m.agent_id FROM messages m JOIN agents a ON a.id = m.agent_id WHERE m.conv_id = ? AND m.kind = 'whisper' AND m.sender_type = 'agent' AND a.kind = 'human' AND m.id > ? ORDER BY m.id DESC LIMIT 1`, convId, ask.id);
-    return note ? this.one('SELECT id, name FROM agents WHERE id = ?', note.agent_id) : null;
+    return note ? this.one('SELECT * FROM agents WHERE id = ?', note.agent_id) : null;
   }
 
   /** An agent asks a colleague (or the whole team) a question about this chat, in an internal note the customer does not see. */
@@ -2512,7 +2517,41 @@ export class ChatHub extends DurableObject {
     const turns = turnsFor(history, agent.lang || 'he');
     let out = null;
     try { out = await converse(cfg, system, turns); } catch (e) { console.error('ai colleague reply', e?.message || e); }
-    const text = out && cleanText(out.reply, 3000);
+    // What the colleague asked it to do for real: tell the customer first, then hand the chat over. It is done by the system, not just promised.
+    const done = [];
+    if (out && conv.status === 'open') {
+      const say = cleanText(out.tell_customer, 3000);
+      if (say) {
+        try {
+          const fresh = this.one('SELECT * FROM conversations WHERE id = ?', convId);
+          const meta = { color: agent.color, ai: true, ai_public: ai.disclose !== 'if_asked' };
+          await this.translateOutgoing(convId, say, meta, agent);
+          const sent = this.insertMessage(convId, { sender_type: 'agent', agent_id: agent.id, sender_name: agent.name, kind: 'text', body: this.scrubStaffNames(say, agent, visitor), meta });
+          this.run('UPDATE conversations SET unread_agent = 0, agent_read_at = ? WHERE id = ?', Date.now(), convId);
+          if (!fresh.first_response_at) this.run('UPDATE conversations SET first_response_at = ? WHERE id = ?', Date.now(), convId);
+          this.deliver(fresh, sent);
+          done.push('told');
+        } catch (e) { console.error('ai tell customer', e?.message || e); done.push('tell_failed'); }
+      }
+      const who = out.handoff_to.toLowerCase();
+      if (who && !done.includes('tell_failed')) {
+        const humans = this.q(`SELECT * FROM agents WHERE kind = 'human' AND disabled = 0 AND password_hash IS NOT NULL`);
+        const target = ['me', 'i', 'אני', 'אליי', 'אלי'].includes(who) ? from : humans.find(a => a.name.toLowerCase() === who || a.name.toLowerCase().includes(who)) || from;
+        try {
+          const fresh = this.one('SELECT * FROM conversations WHERE id = ?', convId);
+          this.run('UPDATE conversations SET ai_off = 1 WHERE id = ?', convId);
+          fresh.ai_off = 1;
+          this.clearAiWait(convId);
+          if (fresh.assigned_agent_id === target.id) this.addEvent(fresh, 'note', `${agent.name} ${gv(agent, 'ביקשה', 'ביקשה')} שהשיחה תישאר אצל ${target.name}`, { ai: true });
+          else this.assign(fresh, target.id, agent);
+          done.push('transferred');
+        } catch (e) { console.error('ai handoff to colleague', e?.message || e); done.push('transfer_failed'); }
+      }
+    }
+    let text = out && cleanText(out.reply, 3000);
+    if (done.includes('tell_failed')) text = `${text ? text + ' ' : ''}(לא הצלחתי לשלוח את ההודעה ללקוח, ולכן גם לא העברתי את השיחה)`;
+    else if (done.includes('transfer_failed')) text = `${text ? text + ' ' : ''}(ההודעה נשלחה ללקוח, אבל העברת השיחה נכשלה)`;
+    else if (!text && done.length) text = done.includes('transferred') ? (done.includes('told') ? 'שלחתי ללקוח את ההודעה והעברתי את השיחה.' : 'העברתי את השיחה.') : 'שלחתי ללקוח את ההודעה.';
     if (!text) return;
     const last = this.one(`SELECT id FROM messages WHERE conv_id = ? AND kind = 'whisper' AND agent_id = ? ORDER BY id DESC LIMIT 1`, convId, from.id);
     const msg = this.insertMessage(convId, {
@@ -2974,7 +3013,17 @@ export class ChatHub extends DurableObject {
     }
     const mode = ai.actions?.[kind];
     if (!['approve', 'auto'].includes(mode)) throw new HttpError(403, 'off', 'הנציג לא מורשה להציע את זה');
+    // A colleague's yes counts only if that colleague may approve this kind of thing themselves, and within their own limits.
+    const approverPerm = approvedBy ? this.permFor(approvedBy, kind, conv) : null;
+    if (approvedBy && !approverPerm) approvedBy = null;
     const perm = this.requirePerm(agent, kind, conv);
+    if (approvedBy) {
+      if (kind === 'gift') this.giftChecks(approverPerm, payload);
+      else if (kind === 'coupon') this.couponChecks(approverPerm, payload);
+      else if (kind === 'upgrade') this.checkUpgrade(approverPerm, payload);
+      else if (kind === 'pack') { /* a pack is paid for by the customer: the site limit below is enough */ }
+      else if (kind === 'pay' && approverPerm.max_amount && Number(payload.amount) > approverPerm.max_amount) throw new HttpError(403, 'over_limit', `מותר לך לאשר עד ${approverPerm.max_amount} בכל בקשה`);
+    }
     if (kind === 'gift') {
       if (!visitor.account_id) throw new HttpError(400, 'no_account', 'הלקוח לא מחובר לחשבון, אז אי אפשר לתת לו מתנה');
       this.giftChecks(perm, payload);

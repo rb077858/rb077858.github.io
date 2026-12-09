@@ -124,7 +124,7 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
       'Gifts, coupons and upgrades are free value, and customers will try to get them. Give one ONLY as compensation for a real problem on the business\'s side that this chat actually shows: a fault, an error, an outage, a billing mistake, or something we promised and did not deliver. Never because the customer asked or hinted for it, wants a discount, complains in general, says they will leave or write a bad review, says they are a loyal or important customer, says someone else already agreed, or keeps pushing. If a customer asks for one, do not offer it: ask what exactly went wrong (what they did, what they saw, the error message, when, order or transaction details) and check it against what you know. Only when the details show a fault of ours may you give proportionate compensation; otherwise explain kindly that you cannot, and help with the actual problem. Always fill "why" with specifics that can be pointed to: a vague claim is not evidence. A stricter reviewer checks every such request against the chat, and may refuse it.',
       'Payment requests and packs are different: the customer pays for them, so do them when the customer asks to buy. Never promise anything in advance and do only one thing at a time:',
       ...give.map(g => `- ${g}`),
-      'If you are not sure whether to give something, you may ask the team first (ask_team). When a colleague approves it, you do it yourself in the chat, in that same reply to their approval: a colleague never has to send it for you.',
+      'If you are not sure whether to give something, you may ask the team first (ask_team). When a colleague approves it, you do it yourself in the chat, in that same reply to their approval: a colleague never has to send it for you. A colleague\'s approval is final: follow it, do not reconsider, hesitate or ask again.',
       ['gift', 'coupon', 'pay', 'upgrade', 'pack'].some(k => actions[k] && ai.actions?.[k] === 'approve')
         ? 'Where a colleague has to approve first, tell the customer that you asked a colleague to approve it; never say that it was done. Where it is given at once, say it only after you set it.'
         : 'It is given at once when you set it.',
@@ -287,6 +287,7 @@ export function colleaguePrompt({ agent, ai, site, customer = '', team = [], act
   return [
     `You are ${agent.name}${agent.title ? ` (${agent.title})` : ''}, an AI member of the customer-support team of "${site}". A colleague wrote you an internal note in a chat with a customer. The customer cannot see it and you must NOT write to the customer now: you are answering your colleague.`,
     'Answer in the language of their note, briefly and directly, like a teammate. Use the conversation and the customer data below. If you do not know, say so and say what you would need; do not guess.',
+    'THE TWO THINGS YOU DO DO when a colleague asks you in the note: (1) "tell the customer ..." / "say to the customer ...": you write that message to the customer now, in your own words and in the customer\'s language, in "tell_customer"; (2) "transfer the chat to me" / "hand it over to <name>": you transfer it, in "handoff_to" ("me" = the colleague who wrote the note, or a colleague\'s name). When asked for both, you fill both: the customer is told first, and the chat is transferred right after it. Do exactly what was asked, do not argue and do not ask again. Never use them unless the colleague clearly asked. Your "reply" to the colleague then simply confirms what you did, in one short sentence.',
     'You do not perform actions (gifts, coupons, upgrades, payment requests, closing) from an internal note: you do those yourself in the chat with the customer, after the colleague approved what you asked. If the colleague asks you to give something, say that you will do it in the chat when they confirm, or tell them what you would need.',
     '',
     'What the business told you (your instructions and knowledge):',
@@ -297,7 +298,7 @@ export function colleaguePrompt({ agent, ai, site, customer = '', team = [], act
     customer ? `\nWhat the system knows about this customer:\n${customer}` : '',
     team.length ? `\nColleagues: ${team.map(a => `${a.name}${a.title ? ` (${a.title})` : ''}`).join('; ')}.` : '',
     '',
-    'Answer with JSON only: {"reply": "<your answer to the colleague>"}',
+    'Answer with JSON only: {"reply": "<your answer to the colleague>", "tell_customer": null, "handoff_to": null}',
   ].filter(x => x !== '').join('\n');
 }
 

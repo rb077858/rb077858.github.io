@@ -86,6 +86,7 @@ before(async () => {
       }
       if (/an AI member of the customer-support team/.test(body.systemInstruction.parts[0].text)) {
         colleague.push({ system: body.systemInstruction.parts[0].text, turns });
+        if (/tell the customer sorry for the wait and transfer/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Done.', tell_customer: 'Sorry for the wait, a colleague is taking over now.', handoff_to: 'me' }) }] } }] });
         return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'The customer is on Basic and active until 2027.' }) }] } }] });
       }
       if (/strict, skeptical reviewer/.test(body.systemInstruction.parts[0].text)) {
@@ -1382,4 +1383,42 @@ test('an AI agent that asked the team for a coupon and got a yes sends the coupo
   assert.equal(chat.data.messages.filter(x => x.meta?.ai_action).length, 0, 'still no card');
   assert.match((await call('/api/v/init', { origin: SITE, body: { token: init.data.token, url: SITE + '/' } })).data.messages.at(-1).body, /Approved: here is your coupon/);
   assert.equal(chat.data.conversation.ai_wait, null);
+
+  // a yes from a colleague who has no coupon permission of their own is no approval: the normal rules apply and nothing is sent
+  await call(`/api/a/agents/${agentId}`, { method: 'PATCH', cookie: admin, body: { perms: {} } });
+  const init2 = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  await call('/api/v/identify', { origin: SITE, auth: init2.data.token, body: { token: 'tok-dana' } });
+  const m2 = await call('/api/v/messages', { origin: SITE, auth: init2.data.token, body: { text: 'ask the team about a coupon' } });
+  await settle();
+  const before2 = coupons();
+  await call(`/api/a/conversations/${m2.data.conversation.id}/messages`, { cookie: agent, body: { kind: 'whisper', text: 'Yes, coupon-approved.' } });
+  await settle();
+  assert.equal(coupons(), before2, 'not approved by someone who may not approve it');
+});
+
+test('a colleague tells an AI agent in an internal note to say something to the customer and transfer the chat to them: it really does, in that order', async () => {
+  const r = await call('/api/a/agents', { cookie: admin, body: { kind: 'ai', name: 'רוני', lang: 'en', ai: { prompt: 'Help.' } } });
+  const roni = r.data.agent.id;
+  for (const x of (await call('/api/a/agents', { cookie: admin })).data.agents) {
+    if (x.kind === 'ai' && x.id !== roni && !x.disabled) await call(`/api/a/agents/${x.id}`, { method: 'PATCH', cookie: admin, body: { disabled: true } });
+  }
+  const init = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  const m = await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text: 'hello there' } });
+  const convId = m.data.conversation.id;
+  await settle();
+  let chat = await call(`/api/a/conversations/${convId}`, { cookie: admin });
+  assert.equal(chat.data.conversation.assigned_agent_id, roni, 'the virtual agent has the chat');
+  const note = await call(`/api/a/conversations/${convId}/messages`, { cookie: agent, body: { kind: 'whisper', text: '@רוני tell the customer sorry for the wait and transfer the chat to me', mentions: [roni] } });
+  assert.equal(note.status, 200);
+  await settle();
+  chat = await call(`/api/a/conversations/${convId}`, { cookie: admin });
+  const said = chat.data.messages.findIndex(x => x.kind === 'text' && x.sender_type === 'agent' && /a colleague is taking over now/.test(x.body));
+  const moved = chat.data.messages.findIndex(x => x.kind === 'event' && /רוני העביר\/ה את השיחה לרונן/.test(x.body));
+  assert.ok(said >= 0, 'the customer was told');
+  assert.equal(chat.data.messages[said].sender_name, 'רוני');
+  assert.ok(moved > said, 'the transfer comes after the message to the customer');
+  assert.equal(chat.data.conversation.assigned_agent_id, agentId, 'the chat is really the colleague\'s now');
+  assert.equal(chat.data.conversation.ai_off, 1, 'she does not take it back');
+  assert.ok(chat.data.messages.some(x => x.kind === 'whisper' && x.meta?.ai_colleague && /Done/.test(x.body)), 'she confirms to the colleague');
+  assert.ok((await call('/api/v/init', { origin: SITE, body: { token: init.data.token, url: SITE + '/' } })).data.messages.some(x => /Sorry for the wait/.test(x.body)), 'the customer sees it');
 });

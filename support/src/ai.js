@@ -107,6 +107,9 @@ export async function converse(cfg, system, turns) {
     close: r?.close === true,
     // it asked to change the translation of this chat: { mode: 'on' | 'off' | 'auto', customer_lang }
     translate: r?.translate && typeof r.translate === 'object' ? r.translate : null,
+    // only in an answer to a colleague's internal note: what to tell the customer now, and who gets the chat after that
+    tell_customer: typeof r?.tell_customer === 'string' ? r.tell_customer.trim() : '',
+    handoff_to: typeof r?.handoff_to === 'string' ? r.handoff_to.trim().slice(0, 80) : '',
   };
 }
 
