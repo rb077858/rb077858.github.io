@@ -1325,14 +1325,27 @@ function renderTypingSneak() {
   const box = $('.messages');
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   const t = S.typing[S.conv.id]?.visitor;
-  clear(slot);
-  if (t) {
-    const { conversation: c, visitor: v } = S.conv.data;
-    slot.append(h('div', { class: 'sneak', title: 'תצוגה מקדימה של מה שהלקוח מקליד' },
-      visitorAvatar({ ...c, name: v.name }, 'sm'),
-      h('div', { class: 'bubble' }, t.text ? t.text : '', h('span', { class: 'dots' }, h('i'), h('i'), h('i')))));
+  const before = box.scrollHeight;
+  // Updated in place: tearing the preview down and building it again on every keystroke made the list shrink and grow, and jump.
+  let el = slot.firstElementChild;
+  if (!t) {
+    if (el) el.remove();
+  } else {
+    if (!el || el.dataset.conv !== String(S.conv.id)) {
+      clear(slot);
+      const { conversation: c, visitor: v } = S.conv.data;
+      const txt = h('span', { class: 'sneak-text' });
+      el = h('div', { class: 'sneak', title: 'תצוגה מקדימה של מה שהלקוח מקליד' },
+        visitorAvatar({ ...c, name: v.name }, 'sm'),
+        h('div', { class: 'bubble' }, txt, h('span', { class: 'dots' }, h('i'), h('i'), h('i'))));
+      el.dataset.conv = String(S.conv.id);
+      slot.append(el);
+    }
+    const txt = el.querySelector('.sneak-text');
+    const text = t.text || '';
+    if (txt.textContent !== text) txt.textContent = text;
   }
-  if (stick) box.scrollTop = box.scrollHeight;
+  if (stick && box.scrollHeight !== before) box.scrollTop = box.scrollHeight;
 }
 
 function renderTypingLine() {
