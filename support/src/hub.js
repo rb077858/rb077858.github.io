@@ -2347,7 +2347,9 @@ export class ChatHub extends DurableObject {
     const history = this.q(`SELECT * FROM (SELECT * FROM messages WHERE conv_id = ? ORDER BY id DESC LIMIT 50) ORDER BY id`, convId);
     const staffNames = this.q(`SELECT name FROM agents WHERE id != ?`, agent.id).map(a => a.name);
     const turns = turnsFor(history, agent.lang || 'he', { hide: staffNames });
-    if (reason === 'note') turns.push({ role: 'user', text: '[system note: a colleague wrote in the chat after your internal question (their note is above). If it answers you, tell the customer what you found out, as a new message in your own words. If it does not answer you yet, leave "reply" empty and keep waiting.]' });
+    // A colleague who answered the agent's question: if they approved something it asked about, the agent does it itself (see aiHandleAction).
+    const approver = reason === 'note' ? this.colleagueNote(convId) : null;
+    if (reason === 'note') turns.push({ role: 'user', text: `[system note: a colleague wrote in the chat after your internal question (their note is above). If it answers you, tell the customer what you found out, as a new message in your own words. If it does not answer you yet, leave "reply" empty and keep waiting. If your question was whether you may give the customer something (a coupon, a gift, an upgrade, a pack, a payment request) and the colleague approved it, do it yourself now: put it in the matching field of this same reply, exactly as approved, and tell the customer in your own words. Never leave it for a colleague to send. If the colleague said no, do not give it, and tell the customer kindly.]` });
     if (reason === 'timeout') turns.push({ role: 'user', text: `[system note: nobody answered your internal question within ${ai.wait_minutes || 10} minutes. Tell the customer in one short sentence that you are passing the chat to the team, and set "handoff": true.]` });
 
     for (let step = 0; step < 4; step++) {
@@ -2374,7 +2376,7 @@ export class ChatHub extends DurableObject {
       let failure = '';
       for (const kind of ['gift', 'coupon', 'pay', 'upgrade', 'pack']) {
         if (!out[kind] || !actions[kind]) continue;
-        try { await this.aiHandleAction(fresh, agent, ai, kind, out[kind], visitor); } catch (e) { failure = e?.message || String(e); }
+        try { await this.aiHandleAction(fresh, agent, ai, kind, out[kind], visitor, null, approver); } catch (e) { failure = e?.message || String(e); }
       }
       if (failure) {
         try {
@@ -2439,6 +2441,14 @@ export class ChatHub extends DurableObject {
       }
       return;
     }
+  }
+
+  /** The human colleague whose internal note answered an AI agent's question in this chat (the latest one after the question), or null. */
+  colleagueNote(convId) {
+    const ask = this.one(`SELECT id FROM messages WHERE conv_id = ? AND kind = 'whisper' AND sender_type = 'agent' AND agent_id IN (SELECT id FROM agents WHERE kind = 'ai') AND meta LIKE '%"ask":true%' ORDER BY id DESC LIMIT 1`, convId);
+    if (!ask) return null;
+    const note = this.one(`SELECT m.agent_id FROM messages m JOIN agents a ON a.id = m.agent_id WHERE m.conv_id = ? AND m.kind = 'whisper' AND m.sender_type = 'agent' AND a.kind = 'human' AND m.id > ? ORDER BY m.id DESC LIMIT 1`, convId, ask.id);
+    return note ? this.one('SELECT id, name FROM agents WHERE id = ?', note.agent_id) : null;
   }
 
   /** An agent asks a colleague (or the whole team) a question about this chat, in an internal note the customer does not see. */
@@ -2954,11 +2964,11 @@ export class ChatHub extends DurableObject {
   }
 
   /** What an AI agent said it would offer. Checked against its own permission and its limits; then given at once or put to a human. */
-  async aiHandleAction(conv, agent, ai, kind, payload, visitor, demo = null) {
+  async aiHandleAction(conv, agent, ai, kind, payload, visitor, demo = null, approvedBy = null) {
     // A made-up customer: everything is checked as for a real one, but nothing is given (and the demo counts who got what).
     if (visitor.demo && !demo) {
       const said = this.one(`SELECT COUNT(*) AS n FROM messages WHERE conv_id = ? AND sender_type = 'visitor' AND kind IN ('text', 'file')`, conv.id).n;
-      await this.aiHandleAction(conv, agent, ai, kind, payload, visitor, { said, transcript: this.demoTranscript(conv.id) });
+      await this.aiHandleAction(conv, agent, ai, kind, payload, visitor, { said, transcript: this.demoTranscript(conv.id) }, approvedBy);
       this.demoCount(visitor, true);
       return;
     }
@@ -2990,8 +3000,9 @@ export class ChatHub extends DurableObject {
     if (!payLike && used('account_key = ? AND created_at > ?', key, Date.now() - 30 * DAY) >= (ai.actions.per_account || 2)) throw new HttpError(429, 'limit', 'הלקוח כבר קיבל את המקסימום של הטבות בחודש האחרון');
 
     // Something free needs a documented reason, enough said by the customer, and the nod of an independent reviewer.
+    // A colleague who approved it (the agent asked the team first) is that nod: the agent then does it itself, with its own permission's limits.
     let why = null, verdict = '';
-    if (FREE_KINDS.includes(kind)) {
+    if (FREE_KINDS.includes(kind) && !approvedBy) {
       const w = payload.why && typeof payload.why === 'object' ? payload.why : {};
       why = { type: ['fault', 'billing', 'other'].includes(w.type) ? w.type : 'other', problem: cleanText(w.problem, 400), evidence: cleanText(w.evidence, 800) };
       if (why.problem.length < 12 || why.evidence.length < 12) throw new HttpError(400, 'no_reason', 'חסר תיעוד של הבעיה: מה קרה, ומה בשיחה מראה את זה. צריך לשאול את הלקוח לפרטים');
@@ -3009,18 +3020,21 @@ export class ChatHub extends DurableObject {
         ? { site_id: cleanLine(payload.site_id, 40), features: payload.features, note: cleanLine(payload.note, 80) }
         : { site_id: cleanLine(payload.site_id, 40), type: String(payload.type || ''), value: Number(payload.value) || 0, months: Number(payload.months) || 0, plan_ids: Array.isArray(payload.plan_ids) ? payload.plan_ids.map(String).slice(0, 20) : [] };
     if (why) Object.assign(clean, { why, verdict });
-    if (demo) return { clean, why, verdict, mode }; // a practice run: it stops here, nothing is recorded or given
+    if (approvedBy) clean.approved_by = approvedBy.name;
+    if (demo) return { clean, why, verdict, mode: approvedBy ? 'auto' : mode }; // a practice run: it stops here, nothing is recorded or given
+    const now = approvedBy ? 'auto' : mode; // already approved by a colleague: no second card
     this.run(`INSERT INTO ai_actions (conv_id, agent_id, kind, payload, status, account_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      conv.id, agent.id, kind, JSON.stringify(clean), mode === 'auto' ? 'approving' : 'pending', key, Date.now());
+      conv.id, agent.id, kind, JSON.stringify(clean), now === 'auto' ? 'approving' : 'pending', key, Date.now());
     const id = this.lastId();
-    if (mode === 'auto') {
+    if (now === 'auto') {
       try {
         await this.runAiAction(kind, clean, agent, conv);
       } catch (e) {
         this.run(`UPDATE ai_actions SET status = 'failed' WHERE id = ?`, id);
         throw e;
       }
-      this.run(`UPDATE ai_actions SET status = 'done', decided_at = ? WHERE id = ?`, Date.now(), id);
+      this.run(`UPDATE ai_actions SET status = 'done', decided_at = ?${approvedBy ? ', decided_by = ?' : ''} WHERE id = ?`, ...(approvedBy ? [Date.now(), approvedBy.id, id] : [Date.now(), id]));
+      if (approvedBy) this.addEvent(conv, 'note', `${agent.name} ${gv(agent, 'שלח', 'שלחה')} את זה ללקוח (${this.actionSummary(kind, clean)}), באישור של ${approvedBy.name}`, { ai: true });
       if (why) this.addEvent(conv, 'note', `התיעוד של ${agent.name}: ${why.problem} · הראיה: ${why.evidence} · בדיקה: ${verdict}`, { ai: true });
       return;
     }

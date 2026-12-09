@@ -95,6 +95,8 @@ before(async () => {
       }
       if (/Answer with JSON only/.test(body.systemInstruction.parts[0].text)) {
         if (/\[system note: the result of the check/.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'I checked: you are on Basic, paid and active.', handoff: false }) }] } }] });
+        if (/ask the team about a coupon/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'I asked a colleague if I may bring you a coupon.', handoff: false, ask_team: { to: '', question: 'Customer had a failed export twice. May I give a 20% coupon?' } }) }] } }] });
+        if (/\[system note: a colleague wrote/.test(last) && /coupon-approved/.test(turns.map(t => t.text).join(' '))) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Approved: here is your coupon.', handoff: false, coupon: { site_id: 'timlul', type: 'percent', value: 20, months: 1 } }) }] } }] });
         if (/\[system note: a colleague wrote/.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: /not sure/.test(turns.map(t => t.text).join(' ')) ? '' : 'Good news: the invoice was fixed by my colleague.', handoff: false }) }] } }] });
         if (/\[system note: nobody answered/.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'I am passing the chat to the team.', handoff: true }) }] } }] });
         if (/\[system note, not from the customer: it could not be done/.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Sorry, I cannot do that.', handoff: false }) }] } }] });
@@ -1344,4 +1346,40 @@ test('the AI agent never asks the customer the same question twice', async () =>
   assert.equal(all.length, 2);
   assert.equal(all[1], 'Thanks, I will look into it with what I have.');
   assert.match(gemini.findLast(g => /Answer with JSON only/.test(g.system)).system, /Never ask the customer the same question twice/);
+});
+
+test('an AI agent that asked the team for a coupon and got a yes sends the coupon itself, with its own limits', async () => {
+  const r = await call('/api/a/agents', { cookie: admin, body: {
+    kind: 'ai', name: 'שירה', lang: 'en', ai: { prompt: 'Help.', actions: { coupon: 'approve', per_chat: 1, per_account: 9 } },
+    perms: { coupon: { on: true, types: ['percent'], max_percent: 30, max_months: 2 } },
+  } });
+  const shira = r.data.agent.id;
+  for (const a of (await call('/api/a/agents', { cookie: admin })).data.agents) {
+    if (a.kind === 'ai' && a.id !== shira && !a.disabled) await call(`/api/a/agents/${a.id}`, { method: 'PATCH', cookie: admin, body: { disabled: true } });
+  }
+  const init = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  await call('/api/v/identify', { origin: SITE, auth: init.data.token, body: { token: 'tok-dana' } });
+  const m = await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text: 'ask the team about a coupon' } });
+  const convId = m.data.conversation.id;
+  await settle();
+  assert.match(gemini.at(-1).system, /a colleague never has to send it for you/);
+  let chat = await call(`/api/a/conversations/${convId}`, { cookie: admin });
+  assert.ok(chat.data.conversation.ai_wait, 'it waits for the colleague');
+  const coupons = () => calls.filter(x => x.path === '/api/service/coupon').length;
+  const before = coupons();
+  assert.equal(chat.data.messages.filter(x => x.meta?.ai_action).length, 0, 'no card for a human to send');
+
+  // the colleague says yes in an internal note: the agent itself sends the coupon to the customer
+  await call(`/api/a/conversations/${convId}/messages`, { cookie: admin, body: { kind: 'whisper', text: 'Yes, coupon-approved, go ahead.' } });
+  await settle();
+  assert.equal(coupons(), before + 1);
+  chat = await call(`/api/a/conversations/${convId}`, { cookie: admin });
+  const sent = chat.data.messages.find(x => x.meta?.coupon);
+  assert.ok(sent, 'the coupon message is in the chat');
+  assert.equal(sent.sender_name, 'שירה', 'sent by the virtual agent, not by the colleague');
+  assert.match(sent.body, /CABCDEFG/);
+  assert.ok(chat.data.messages.some(x => x.kind === 'event' && /באישור של/.test(x.body)), 'the approval is written down');
+  assert.equal(chat.data.messages.filter(x => x.meta?.ai_action).length, 0, 'still no card');
+  assert.match((await call('/api/v/init', { origin: SITE, body: { token: init.data.token, url: SITE + '/' } })).data.messages.at(-1).body, /Approved: here is your coupon/);
+  assert.equal(chat.data.conversation.ai_wait, null);
 });

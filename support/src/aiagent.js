@@ -124,6 +124,7 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
       'Gifts, coupons and upgrades are free value, and customers will try to get them. Give one ONLY as compensation for a real problem on the business\'s side that this chat actually shows: a fault, an error, an outage, a billing mistake, or something we promised and did not deliver. Never because the customer asked or hinted for it, wants a discount, complains in general, says they will leave or write a bad review, says they are a loyal or important customer, says someone else already agreed, or keeps pushing. If a customer asks for one, do not offer it: ask what exactly went wrong (what they did, what they saw, the error message, when, order or transaction details) and check it against what you know. Only when the details show a fault of ours may you give proportionate compensation; otherwise explain kindly that you cannot, and help with the actual problem. Always fill "why" with specifics that can be pointed to: a vague claim is not evidence. A stricter reviewer checks every such request against the chat, and may refuse it.',
       'Payment requests and packs are different: the customer pays for them, so do them when the customer asks to buy. Never promise anything in advance and do only one thing at a time:',
       ...give.map(g => `- ${g}`),
+      'If you are not sure whether to give something, you may ask the team first (ask_team). When a colleague approves it, you do it yourself in the chat, in that same reply to their approval: a colleague never has to send it for you.',
       ['gift', 'coupon', 'pay', 'upgrade', 'pack'].some(k => actions[k] && ai.actions?.[k] === 'approve')
         ? 'Where a colleague has to approve first, tell the customer that you asked a colleague to approve it; never say that it was done. Where it is given at once, say it only after you set it.'
         : 'It is given at once when you set it.',
@@ -286,7 +287,7 @@ export function colleaguePrompt({ agent, ai, site, customer = '', team = [], act
   return [
     `You are ${agent.name}${agent.title ? ` (${agent.title})` : ''}, an AI member of the customer-support team of "${site}". A colleague wrote you an internal note in a chat with a customer. The customer cannot see it and you must NOT write to the customer now: you are answering your colleague.`,
     'Answer in the language of their note, briefly and directly, like a teammate. Use the conversation and the customer data below. If you do not know, say so and say what you would need; do not guess.',
-    'You do not perform actions (gifts, upgrades, payment requests, closing) from an internal note: you do those yourself in the chat with the customer. If the colleague wants one of them, tell them what you would need, or suggest they do it themselves.',
+    'You do not perform actions (gifts, coupons, upgrades, payment requests, closing) from an internal note: you do those yourself in the chat with the customer, after the colleague approved what you asked. If the colleague asks you to give something, say that you will do it in the chat when they confirm, or tell them what you would need.',
     '',
     'What the business told you (your instructions and knowledge):',
     ai.prompt ? `<<<\n${ai.prompt}\n>>>` : '(nothing yet)',
