@@ -371,8 +371,8 @@
   // ---------------------------------------------------------------------------
   // Network
   // ---------------------------------------------------------------------------
-  function api(path, body, isForm) {
-    var headers = {};
+  function api(path, body, isForm, extra) {
+    var headers = extra ? Object.assign({}, extra) : {};
     if (S.token) headers.authorization = 'Bearer ' + S.token;
     if (!isForm) headers['content-type'] = 'application/json';
     return fetch(BASE + '/api/v/' + path, { method: 'POST', headers: headers, body: isForm ? body : JSON.stringify(body || {}) })
@@ -416,7 +416,7 @@
 
   function applyInit(d) {
     if (d.token) { S.token = d.token; store(LS_TOKEN, d.token); }
-    S.visitor = d.visitor; S.settings = d.settings; S.available = d.available; S.agents = d.agents || [];
+    S.captchaKey = d.captcha || null; S.visitor = d.visitor; S.settings = d.settings; S.available = d.available; S.agents = d.agents || [];
     S.conv = d.conversation; S.messages = d.messages || [];
     S.messages.forEach(function (m) { S.shown[msgKey(m)] = 1; });
     S.agentReadAt = (d.conversation && d.conversation.agent_read_at) || 0;
@@ -592,6 +592,22 @@
     sendMessage(text, { name: f.name.trim(), email: f.email.trim(), phone: f.phone.trim(), topic: f.topic });
   }
 
+  var captchaLoad = null;
+  function captchaToken(action) {
+    if (!S.captchaKey) return Promise.resolve('');
+    if (!captchaLoad) {
+      captchaLoad = new Promise(function (resolve) {
+        var sc = document.createElement('script');
+        sc.src = 'https://www.google.com/recaptcha/api.js?render=' + encodeURIComponent(S.captchaKey);
+        sc.async = true;
+        sc.onload = function () { window.grecaptcha.ready(function () { resolve(true); }); };
+        sc.onerror = function () { resolve(false); };
+        document.head.appendChild(sc);
+      });
+    }
+    return captchaLoad.then(function (ok) { return ok ? window.grecaptcha.execute(S.captchaKey, { action: action }) : ''; }).catch(function () { return ''; });
+  }
+
   function sendMessage(text, extra) {
     var cid = Math.random().toString(36).slice(2, 12);
     var startingNew = !S.conv || S.conv.status === 'closed';
@@ -602,7 +618,10 @@
     render();
     var body = { text: text, client_id: cid, lang: S.lang };
     if (extra) for (var k in extra) body[k] = extra[k];
-    api('messages', body).then(function (d) {
+    // reCAPTCHA v3 in the background, only when this message starts a conversation (the site key comes from the server)
+    (startingNew ? captchaToken('chat') : Promise.resolve('')).then(function (t) {
+      return api('messages', body, false, t ? { 'x-captcha': t } : null);
+    }).then(function (d) {
       S.busy = false;
       if (extra) { S.visitor.name = extra.name || S.visitor.name; S.visitor.email = extra.email || S.visitor.email; S.visitor.phone = extra.phone || S.visitor.phone; }
       S.conv = d.conversation; S.messages = d.messages;

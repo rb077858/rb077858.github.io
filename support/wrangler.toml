@@ -34,6 +34,7 @@ MAIL_FROM = "reem.bi Support <support@reembir.com>"
 # Set these in the Cloudflare dashboard (Worker → Settings → Variables and Secrets),
 # or with `npx wrangler secret put <NAME>`. Never commit them:
 #   ADMIN_EMAILS     comma-separated; the first of these to sign in becomes the admin
+#   RECAPTCHA_SITE_KEY (variable), RECAPTCHA_SECRET (secret)  reCAPTCHA v3 on the first message of a chat (the same keys as reem-sso, add the domains of the sites that carry the widget)
 #   RESEND_API_KEY   from resend.com (the same key as login.reembir.com works)
 #   SSO_SERVICE_KEY  (optional) shared secret with login.reembir.com (its CHAT_SERVICE_KEY) —
 #                    payment requests and plan upgrades from inside a chat

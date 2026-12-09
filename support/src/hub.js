@@ -10,6 +10,7 @@ import {
   SESSION_COOKIE, clientIp, parseUserAgent,
 } from './util.js';
 import { templates, sendMail } from './mail.js';
+import * as captcha from './captcha.js';
 import { DEFAULT_MODEL, LANGS, cleanLang, detectLanguage as rawDetect, translate as rawTranslate, converse as rawConverse, judge as rawJudge, simulate as rawSimulate, langName } from './ai.js';
 import { LEVELS, TICK_MS, DEMO_INFO, cleanRun, pickWeighted } from './demo.js';
 
@@ -1209,6 +1210,7 @@ export class ChatHub extends DurableObject {
         token,
         visitor: { id: visitor.id, name: visitor.name, email: visitor.email, phone: visitor.phone },
         settings: this.publicSettings(),
+        captcha: captcha.siteKey(this.env),
         available: this.isAvailable(),
         agents: this.onlineAgentsPublic(),
         ...this.visitorConvPayload(conv),
@@ -1256,6 +1258,8 @@ export class ChatHub extends DurableObject {
       const body = await readJson(request);
       const text = cleanText(body.text, 4000);
       if (!text) throw new HttpError(400, 'empty', 'ההודעה ריקה');
+      // Starting a conversation is what costs: a visitor with no open one proves they are not a bot (a verified reem.bi account skips it).
+      if (!visitor.account_id && !this.openConvOf(visitor.id)) await captcha.verify(request, this.env, 'chat');
       if (body.name !== undefined || body.email !== undefined || body.phone !== undefined) this.updateVisitorProfile(visitor, body);
       const { conv, created } = await this.ensureConversation(visitor, body);
       const msg = this.insertMessage(conv.id, { sender_type: 'visitor', sender_name: visitor.name || '', body: text, meta: { client_id: cleanLine(body.client_id, 40) } });

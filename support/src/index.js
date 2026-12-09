@@ -6,7 +6,7 @@ export { ChatHub } from './hub.js';
 
 const CORS_HEADERS = {
   'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'authorization, content-type',
+  'access-control-allow-headers': 'authorization, content-type, x-captcha',
   'access-control-max-age': '86400',
 };
 
