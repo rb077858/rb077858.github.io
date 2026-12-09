@@ -248,6 +248,9 @@ gtag('config', 'G-1068F5609K');
     border-radius:8px;padding:.45rem .9rem;transition:background .2s;
   }
   .auth-btn:hover{background:rgba(0,255,136,.1);}
+  .auth-spin{display:inline-block;width:20px;height:20px;border:2px solid rgba(0,255,136,.25);border-top-color:#0f8;border-radius:50%;animation:authspin .7s linear infinite;}
+  .auth-spin[hidden]{display:none;}
+  @keyframes authspin{to{transform:rotate(360deg);}}
   .user-menu{position:relative;}
   .user-chip{
     display:flex;align-items:center;gap:.5rem;background:var(--panel);border:1px solid var(--panel-border);
@@ -332,7 +335,8 @@ gtag('config', 'G-1068F5609K');
     <a href="#home" class="logo">reem<span>.bi</span></a>
     <div class="nav-right">
     <div id="auth-area" hidden>
-      <button class="auth-btn" id="login-btn" type="button">Sign in</button>
+      <span class="auth-spin" id="auth-spin" role="status" aria-label="Loading"></span>
+      <button class="auth-btn" id="login-btn" type="button" hidden>Sign in</button>
       <div class="user-menu" id="user-menu" hidden>
         <button class="user-chip" id="user-chip" type="button" aria-haspopup="true" aria-expanded="false"></button>
         <div class="user-dropdown" id="user-dropdown" hidden>
@@ -870,9 +874,16 @@ document.getElementById('year').textContent = new Date().getFullYear();
     matrixColor = on && saved ? saved : '#0F0';
   }
 
+  function chatCall(name, ...args) {
+    if (window.ReemChat && window.ReemChat.__loaded) return window.ReemChat[name](...args);
+    window.ReemChat = window.ReemChat || {};
+    (window.ReemChat.q = window.ReemChat.q || []).push([name, ...args]);
+  }
+
   auth.onChange(u => {
     const wasSignedIn = !!user;
     user = u;
+    document.getElementById('auth-spin').hidden = true;
     loginBtn.hidden = !!u;
     userMenu.hidden = !u;
     if (u) {
@@ -880,6 +891,8 @@ document.getElementById('year').textContent = new Date().getFullYear();
       userChip.innerHTML = `<span class="av">${u.avatar ? `<img src="${esc(u.avatar)}" alt="" referrerpolicy="no-referrer">` : initial}</span><span class="nm">${esc(firstName(u))}</span>`;
       document.getElementById('user-who').innerHTML = `Signed in as<br><b>${esc(u.email)}</b>`;
       if (!wasSignedIn) unlockTerminal();
+      // The support chat: agents see a verified account (before the widget has loaded the call waits in a queue).
+      Promise.resolve(auth.getToken()).then(token => chatCall('identify', { name: u.name || '', email: u.email || '', token })).catch(() => {});
     } else {
       lockTerminal();
     }

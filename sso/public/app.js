@@ -103,7 +103,8 @@
     }
 
     if (res.status === 'phone_required') {
-      return showPhone({ blocked: true, needs_step: true }, () => doAuthorize());
+      // this site does not open without a verified phone: no "later" here
+      return showPhone({ blocked: true, needs_step: true }, () => doAuthorize(), { force: true });
     }
     if (res.status === 'ok') {
       const url = new URL(authz.redirect_uri);
@@ -183,11 +184,11 @@
   // Phone verification: an SMS with a code, sent and checked by Firebase; our server then checks Firebase's proof
   // ------------------------------------------------------------------
 
-  // Someone inside their grace period is asked once a day; someone whose time ran out is asked every time.
+  // Asked once a day, and they can put it off ("later"). What happens when they do is up to each site: some close
+  // their door to someone who did not verify (that screen has no "later"), others only hold back plans.
   const todayKey = () => new Date().toISOString().slice(0, 10);
   function phoneNag(ph) {
     if (!config.firebase) return false;
-    if (ph.blocked) return true;
     try { return localStorage.getItem('sso:phone:later') !== todayKey(); } catch { return true; }
   }
 
@@ -243,11 +244,13 @@
     $('phone-code').value = '';
     msg($('form-phone-send').querySelector('[data-msg]'), '');
     msg($('form-phone-code').querySelector('[data-msg]'), '');
-    $('phone-lead').textContent = ph.blocked
-      ? 'כדי להמשיך להשתמש באתרים צריך לאמת מספר טלפון. נשלח אליכם SMS עם קוד, פעם אחת.'
-      : ph.days_left ? `נשלח אליכם SMS עם קוד, פעם אחת. נשארו ${ph.days_left} ימים לאמת, ואחרי זה הגישה לאתרים תיחסם עד האימות.` : 'נשלח אליכם SMS עם קוד, פעם אחת.';
+    $('phone-lead').textContent = opts.force
+      ? 'כדי להמשיך להשתמש באתר הזה צריך לאמת מספר טלפון. נשלח אליכם SMS עם קוד, פעם אחת.'
+      : ph.blocked
+      ? 'עוד לא אימתם טלפון, ולכן חלק מהאתרים והתוכניות לא זמינים לכם. נשלח אליכם SMS עם קוד, פעם אחת.'
+      : ph.days_left ? `נשלח אליכם SMS עם קוד, פעם אחת. נשארו ${ph.days_left} ימים לאמת, ואחרי זה חלק מהאתרים והתוכניות ייחסמו עד האימות.` : 'נשלח אליכם SMS עם קוד, פעם אחת.';
     const later = $('phone-later');
-    later.hidden = !!ph.blocked && !opts.back;
+    later.hidden = !!opts.force && !opts.back;
     later.textContent = opts.back ? 'חזרה' : 'אחר כך';
     later.onclick = () => {
       if (!opts.back) { try { localStorage.setItem('sso:phone:later', todayKey()); } catch { /* nothing to remember */ } }
@@ -760,8 +763,8 @@
     btn.onclick = () => showPhone(ph, loadAccount, { back: loadAccount });
     $('phone-status').innerHTML = ph.verified ? `<b>מאומת ✓</b> <span class="meta" dir="ltr">${esc(ph.phone || '')}</span>`
       : ph.skipped ? 'הוחרגתם מאימות טלפון'
-      : ph.blocked ? '<b>הגישה לאתרים חסומה עד שתאמתו טלפון.</b>'
-      : ph.required ? `עוד לא אימתם טלפון. נשארו ${ph.days_left} ימים, ואחרי זה הגישה לאתרים תיחסם עד האימות.` : 'לא נדרש';
+      : ph.blocked ? '<b>חלק מהאתרים והתוכניות חסומים עד שתאמתו טלפון.</b>'
+      : ph.required ? `עוד לא אימתם טלפון. נשארו ${ph.days_left} ימים, ואחרי זה חלק מהאתרים והתוכניות ייחסמו עד האימות.` : 'לא נדרש';
   }
 
   async function loadAccount() {
@@ -783,8 +786,6 @@
     $('admin-link').hidden = !user.is_admin;
     $('verify-banner').hidden = user.email_verified;
     renderPhoneSection(data.phone);
-    // The time ran out and they came straight here: the SMS step is the only thing to do
-    if (data.phone && data.phone.blocked && config.firebase) return showPhone(data.phone, loadAccount);
     $('profile-name').value = user.name;
     $('current-wrap').hidden = !user.has_password;
     $('pw-title').textContent = user.has_password ? 'שינוי סיסמה' : 'הגדרת סיסמה (אופציונלי)';
