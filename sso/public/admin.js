@@ -1334,6 +1334,8 @@
       access_mode: form.access_mode.value,
       default_plan: form.default_plan.value || null,
       admin_url: form.admin_url.value.trim() || null,
+      phone_gate: form.phone_gate.value,
+      phone_gate_plans: [...form.querySelectorAll('[name=phone_gate_plan]:checked')].map(x => x.value),
     };
   }
 
@@ -1345,6 +1347,13 @@
   // auth.login()  ·  auth.logout()
 </script>`);
   }
+
+  const PHONE_GATES = {
+    site: 'לא יכול להיכנס לאתר בכלל',
+    any_plan: 'נכנס, אבל בלי אף תוכנית (גם לא החינמית)',
+    plans: 'נכנס, אבל בלי התוכניות שאבחר',
+    none: 'אין הגבלה, האתר פתוח לו',
+  };
 
   function siteForm(site, isNew) {
     return `
@@ -1362,6 +1371,12 @@
           <div><label>מי יכול להיכנס</label><select name="access_mode">${Object.entries(MODES).map(([k, l]) => `<option value="${k}" ${site.access_mode === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <div><label>תוכנית למשתמשים חדשים</label><select name="default_plan"><option value="">ללא</option>${(site.plans || []).map(p => `<option value="${esc(p.id)}" ${site.default_plan === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
         </div>
+        <label>משתמש שנגמר לו הזמן לאמת טלפון</label>
+        <select name="phone_gate">${Object.entries(PHONE_GATES).map(([k, l]) => `<option value="${k}" ${(site.phone_gate || 'site') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <div class="phone-gate-plans" ${(site.phone_gate || 'site') === 'plans' ? '' : 'hidden'} style="margin-top:8px">
+          ${(site.plans || []).length ? (site.plans || []).map(p => `<label style="display:inline-flex;align-items:center;gap:6px;margin-inline-end:14px"><input type="checkbox" name="phone_gate_plan" value="${esc(p.id)}" ${(site.phone_gate_plans || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('') : '<span class="hint">אין עדיין תוכניות באתר.</span>'}
+        </div>
+        <div class="hint">חל רק על מי שהאימות בטלפון נדרש ממנו והזמן נגמר (ראו "אימות טלפון" בסקירה). הוא תמיד יכול להתחבר ל-login.reembir.com ולנהל את החשבון, ולאמת. האתר מקבל <span class="mono ltr">access.phone_blocked</span>.</div>
         <label>כתובת ממשק הניהול של האתר <span class="hint">(לא חובה)</span></label>
         <input name="admin_url" dir="ltr" value="${esc(site.admin_url || '')}" placeholder="https://my-project.reembir.com/admin/">
         <div class="hint">אם לאתר יש דף ניהול משלו, הוא יופיע כאן בלשונית "ניהול האתר", מחובר אוטומטית.</div>
@@ -2661,6 +2676,7 @@
       <section class="panel"><h2>מפתח שרת</h2>${keyBox(site)}</section>`;
     renderMailPanel($('#mail-panel', body), site);
     const form = $('.site-form', body);
+    form.phone_gate.onchange = () => { $('.phone-gate-plans', form).hidden = form.phone_gate.value !== 'plans'; };
     form.onsubmit = async e => {
       e.preventDefault();
       const r = await act(e.submitter, () => api('/api/admin/sites/' + encodeURIComponent(site.id), siteBody(form), 'PUT'), 'האתר נשמר ✓');

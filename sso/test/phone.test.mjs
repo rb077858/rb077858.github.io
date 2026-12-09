@@ -214,3 +214,49 @@ test('without Firebase configured the policy cannot be switched on, and nothing 
     assert.equal((await (await bare.dispatchFetch(BASE + '/api/config')).json()).firebase, null);
   } finally { await bare.dispose(); }
 });
+
+test('per site: what a blocked user may do (whole site, no plan at all, chosen plans, nothing)', async () => {
+  const siteSave = body => call('/api/admin/sites/timlul', { cookie: 'adm', method: 'PUT', body: { name: 'תמלולי', url: SITE + '/', redirect_uris: [SITE + '/'], access_mode: 'open', default_plan: 'timlul:free', ...body } });
+  await db.prepare("INSERT OR IGNORE INTO plans (id, site_id, name, features, sort) VALUES ('timlul:free', 'timlul', 'Free', '{}', 0), ('timlul:pro', 'timlul', 'Pro', '{\"x\":1}', 1)").run();
+  await db.prepare("UPDATE access SET plan_id = 'timlul:pro' WHERE user_id = 'u2' AND site_id = 'timlul'").run();
+  await db.prepare("UPDATE access SET plan_id = NULL WHERE user_id = 'u1' AND site_id = 'timlul'").run();
+  // u2 and u1 are out of time (0-day reset); nobody has a plan restriction yet
+  await adminAct('u2', { action: 'reset', days: 0 });
+  await adminAct('u1', { action: 'reset', days: 0 });
+  const info = async tok => (await (await userinfo(tok)).json());
+
+  // default: the whole site is closed to them
+  assert.equal((await authorize('p2')).status, 'phone_required');
+  assert.equal((await userinfo('s2')).status, 401);
+
+  // they get in, with no plan at all
+  let r = await (await siteSave({ phone_gate: 'any_plan' })).json();
+  assert.equal(r.sites.find(x => x.id === 'timlul').phone_gate, 'any_plan');
+  assert.equal((await authorize('p2')).status, 'ok');
+  let u = await info('s2');
+  assert.equal(u.access.plan, null);
+  assert.deepEqual(u.access.features, {});
+  assert.equal(u.access.phone_blocked, true);
+  assert.equal((await meState('p2')).blocked, true, 'the portal still shows what is missing');
+
+  // only the chosen plans are taken away
+  await siteSave({ phone_gate: 'plans', phone_gate_plans: ['timlul:pro', 'nope'] });
+  u = await info('s2');
+  assert.equal(u.access.plan, null, 'Pro is taken away');
+  const free = await info('s1');
+  assert.equal(free.access.plan.id, 'timlul:free', 'a plan that is not listed stays (the default plan here)');
+  await siteSave({ phone_gate: 'plans', phone_gate_plans: ['timlul:free'] });
+  assert.equal((await info('s2')).access.plan.id, 'timlul:pro');
+  assert.equal((await info('s1')).access.plan, null, 'Free is taken away now');
+
+  // nothing restricted
+  await siteSave({ phone_gate: 'none' });
+  assert.equal((await info('s2')).access.plan.id, 'timlul:pro');
+  // saving the site from another screen (no phone fields) keeps the choice
+  await siteSave({});
+  assert.equal((await (await call('/api/admin/sites', { cookie: 'adm' })).json()).sites[0].phone_gate, 'none');
+  // admins and verified users are untouched
+  await siteSave({ phone_gate: 'any_plan' });
+  assert.ok((await info('sadm')).access.phone_blocked === undefined);
+  await siteSave({ phone_gate: 'site' });
+});

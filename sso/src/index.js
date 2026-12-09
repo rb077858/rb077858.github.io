@@ -102,7 +102,7 @@ async function ensureMigrations(env) {
     'ALTER TABLE plans ADD COLUMN public INTEGER NOT NULL DEFAULT 1', "ALTER TABLE plans ADD COLUMN description TEXT NOT NULL DEFAULT ''",
     'ALTER TABLE sites ADD COLUMN admin_url TEXT', 'ALTER TABLE sites ADD COLUMN mail_from TEXT',
     // Phone verification (phone.js): the verified number, when, an admin's skip, and a personal deadline.
-    'ALTER TABLE users ADD COLUMN phone TEXT', 'ALTER TABLE users ADD COLUMN phone_verified_at INTEGER',
+    'ALTER TABLE sites ADD COLUMN phone_gate TEXT', 'ALTER TABLE sites ADD COLUMN phone_gate_plans TEXT', 'ALTER TABLE users ADD COLUMN phone TEXT', 'ALTER TABLE users ADD COLUMN phone_verified_at INTEGER',
     'ALTER TABLE users ADD COLUMN phone_skip INTEGER NOT NULL DEFAULT 0', 'ALTER TABLE users ADD COLUMN phone_due INTEGER',
   ]) {
     try {
@@ -149,7 +149,8 @@ async function requireSiteSession(request, env) {
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
   const session = await sessionFromToken(env, token, undefined);
   if (!session || session.client_id === null) throw new HttpError(401, 'invalid_token', 'ההתחברות פגה, התחברו מחדש');
-  await phone.assertAllowed(env, session, isAdmin(env, session)); // time to verify the phone ran out: the sites see them signed out
+  // Time to verify the phone ran out: a site that closes its door to them sees them signed out.
+  await phone.assertAllowed(env, session, isAdmin(env, session), await getSite(env, session.client_id));
   return session;
 }
 
@@ -229,14 +230,26 @@ async function resolveAccess(env, user, site, { create = true } = {}) {
 
   const planExpired = !!(row && row.plan_id && row.plan_expires_at && row.plan_expires_at < now());
   const planId = row && row.plan_id && !planExpired ? row.plan_id : site.default_plan;
-  const plan = await getPlan(env, planId);
+  let plan = await getPlan(env, planId);
+  let override = parseJsonField(row && row.features_override, {});
+  let expires = row && row.plan_id && !planExpired ? row.plan_expires_at : null;
+
+  // Time to verify the phone ran out, and this site only takes the plan(s) away: they get in with no plan.
+  const gate = phone.gateOf(site);
+  const phoneBlocked = (await phone.stateFor(env, user, isAdmin(env, user))).blocked;
+  let phoneRestricted = false;
+  if (phoneBlocked && (gate.mode === 'any_plan' || (gate.mode === 'plans' && plan && gate.plans.includes(plan.id)))) {
+    phoneRestricted = true;
+    plan = null; override = {}; expires = null;
+  }
 
   return {
     status,
     plan: plan ? { id: plan.id, name: plan.name } : null,
-    plan_expires_at: row && row.plan_id && !planExpired ? row.plan_expires_at : null,
+    plan_expires_at: expires,
     plan_expired: planExpired,
-    features: { ...(plan ? plan.features : {}), ...parseJsonField(row && row.features_override, {}) },
+    features: { ...(plan ? plan.features : {}), ...override },
+    ...(phoneBlocked ? { phone_blocked: true, phone_restricted: phoneRestricted } : {}),
   };
 }
 
@@ -497,7 +510,7 @@ async function authorize(request, env) {
   }
   if (!user.email_verified) return json({ status: 'verify_required' });
   // The time to verify the phone ran out: the login page asks for the SMS before it sends them to a site.
-  if ((await phone.stateFor(env, user, isAdmin(env, user))).blocked) return json({ status: 'phone_required' });
+  if ((await phone.stateFor(env, user, isAdmin(env, user))).blocked && phone.gateOf(site).mode === 'site') return json({ status: 'phone_required' });
 
   const known = await env.DB.prepare('SELECT 1 FROM access WHERE user_id = ? AND site_id = ?').bind(user.id, site.id).first();
   const access = await resolveAccess(env, user, site);
@@ -543,6 +556,7 @@ async function exchangeCode(request, env) {
   const user = await getUserById(env, row.user_id);
   const site = await getSite(env, row.client_id);
   if (!user || user.disabled || !site) throw new HttpError(400, 'invalid_grant', 'החשבון לא זמין');
+  await phone.assertAllowed(env, user, isAdmin(env, user), site);
 
   const payload = await siteUserPayload(env, user, site);
   if (payload.access.status !== 'active') throw new HttpError(403, 'no_access', 'אין לך גישה לאתר הזה');
@@ -849,6 +863,8 @@ async function adminListSites(request, env) {
       return {
         ...s,
         redirect_uris: parseJsonField(s.redirect_uris, []),
+        phone_gate: phone.gateOf(s).mode,
+        phone_gate_plans: phone.gateOf(s).plans,
         plans: plans.results.filter(p => p.site_id === s.id).map(p => ({
           ...p,
           features: parseJsonField(p.features, {}),
@@ -884,6 +900,12 @@ async function adminSaveSite(request, env, id) {
        redirect_uris = excluded.redirect_uris, access_mode = excluded.access_mode, default_plan = excluded.default_plan`,
   ).bind(id, name, String(body.description || ''), String(body.url || ''), JSON.stringify(uris), mode, body.default_plan || null, now()).run();
   if ('admin_url' in body) await env.DB.prepare('UPDATE sites SET admin_url = ? WHERE id = ?').bind(adminUrl, id).run();
+  if ('phone_gate' in body) {
+    const gate = phone.GATES.includes(body.phone_gate) ? body.phone_gate : 'site';
+    const mine = new Set((await env.DB.prepare('SELECT id FROM plans WHERE site_id = ?').bind(id).all()).results.map(p => p.id));
+    const list = (Array.isArray(body.phone_gate_plans) ? body.phone_gate_plans : []).map(String).filter(p => mine.has(p));
+    await env.DB.prepare('UPDATE sites SET phone_gate = ?, phone_gate_plans = ? WHERE id = ?').bind(gate, JSON.stringify(list), id).run();
+  }
   if ('mail_from' in body) await env.DB.prepare('UPDATE sites SET mail_from = ? WHERE id = ?').bind(await email.checkFrom(env, body.mail_from), id).run();
   originCache.at = 0;
   return adminListSites(request, env);

@@ -82,10 +82,24 @@ export async function stateFor(env, user, isAdmin) {
   return stateOf(user, await getPolicy(env), isAdmin);
 }
 
-/** Sites call this on every request of a signed-in user: someone whose time ran out is signed out of the sites. */
-export async function assertAllowed(env, user, isAdmin) {
+// What a site does with someone whose time to verify the phone ran out (set per site in the dashboard):
+//   site      they cannot enter the site (the default, and how it always was)
+//   any_plan  they enter, but with no plan at all, not even the free one
+//   plans     they enter, but not with the listed plans (those plans are taken away for now)
+//   none      nothing changes for them
+export const GATES = ['site', 'any_plan', 'plans', 'none'];
+
+export function gateOf(site) {
+  const mode = GATES.includes(site && site.phone_gate) ? site.phone_gate : 'site';
+  let plans = [];
+  try { plans = JSON.parse((site && site.phone_gate_plans) || '[]'); } catch { plans = []; }
+  return { mode, plans: Array.isArray(plans) ? plans.map(String) : [] };
+}
+
+/** The sites call this on every request of a signed-in user: blocked from a whole site means signed out of it. */
+export async function assertAllowed(env, user, isAdmin, site) {
   const s = await stateFor(env, user, isAdmin);
-  if (s.blocked) throw new HttpError(401, 'phone_required', 'צריך לאמת מספר טלפון כדי להמשיך. התחברו ל-login.reembir.com');
+  if (s.blocked && gateOf(site).mode === 'site') throw new HttpError(401, 'phone_required', 'צריך לאמת מספר טלפון כדי להמשיך. התחברו ל-login.reembir.com');
 }
 
 // ---------------------------------------------------------------- numbers
