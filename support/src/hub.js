@@ -18,7 +18,7 @@ import { LEVELS, TICK_MS, DEMO_INFO, cleanRun, pickWeighted } from './demo.js';
 let LLM_CALLS = 0;
 const counted = f => (...a) => { LLM_CALLS++; return f(...a); };
 const detectLanguage = counted(rawDetect), translate = counted(rawTranslate), converse = counted(rawConverse), judge = counted(rawJudge), simulate = counted(rawSimulate);
-import { DEMO_PERSONAS, demoCustomerPrompt, AI_DEFAULTS, cleanAi, inHours, systemPrompt, colleaguePrompt, turnsFor, isFarewell, FREE_KINDS, transcriptFor, reviewPrompt } from './aiagent.js';
+import { DEMO_PERSONAS, demoCustomerPrompt, AI_DEFAULTS, cleanAi, inHours, systemPrompt, colleaguePrompt, turnsFor, repeatedQuestion, isFarewell, FREE_KINDS, transcriptFor, reviewPrompt } from './aiagent.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -2381,6 +2381,15 @@ export class ChatHub extends DurableObject {
           const again = await converse(cfg, system, [...turns, { role: 'model', text: out.reply || '…' }, { role: 'user', text: `[system note, not from the customer: it could not be done: ${failure}. Do not say that it happened. If the reason is that details are missing, ask the customer for exactly those details. Otherwise tell the customer politely that you cannot do it, without discussing internal rules or a review, and help with their actual problem.]` }]);
           if (again.reply) out = { ...again, gift: null, coupon: null, pay: null, upgrade: null, pack: null };
         } catch (e) { console.error('ai agent second reply', e?.message || e); }
+      }
+
+      // It is about to ask something it already asked: it is told, and writes again (once), so the customer is never asked twice.
+      const repeated = out.reply && !out.handoff ? repeatedQuestion(out.reply, turns) : '';
+      if (repeated) {
+        try {
+          const again = await converse(cfg, system, [...turns, { role: 'model', text: out.reply }, { role: 'user', text: `[system note, not from the customer: you already asked this earlier in the chat: "${repeated}". Do not ask it again, not even in other words. Use what the customer already told you and answer what you can. If something is still missing, ask for only that one thing, a different one. If you have nothing new to ask, do not ask.]` }]);
+          if (again.reply) out = { ...again, gift: out.gift, coupon: out.coupon, pay: out.pay, upgrade: out.upgrade, pack: out.pack, translate: out.translate };
+        } catch (e) { console.error('ai agent repeated question', e?.message || e); }
       }
 
       // It speaks (what it is about to do, what it found out, or the answer).

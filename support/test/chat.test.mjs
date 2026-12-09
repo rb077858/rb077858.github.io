@@ -108,6 +108,8 @@ before(async () => {
         if (/buy a pack/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Here is the pack.', handoff: false, pack: { pack_id: 'timlul:pack100' } }) }] } }] });
         if (/pay me/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'I asked a colleague to send you the payment link.', handoff: false, pay: { amount: /huge/.test(last) ? 900 : 30, description: 'Extra pack' } }) }] } }] });
         if (/\bbye\b/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Bye, take care!', handoff: false, close: true }) }] } }] });
+        if (/already asked this earlier/.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Thanks, I will look into it with what I have.', handoff: false }) }] } }] });
+        if (/ask me the order number/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Sure. What is your order number?', handoff: false }) }] } }] });
         if (/stop translating/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Okay, I stopped the translation.', handoff: false, translate: { mode: 'off' } }) }] } }] });
         if (/gift/i.test(last)) {
           const gift = { site_id: 'timlul', features: { minutes: /big/.test(last) ? 500 : 20 }, note: 'compensation', why: /nowhy/.test(last) ? undefined : { type: 'fault', problem: 'The export failed twice with error 500', evidence: /bogus/.test(last) ? 'The customer says so' : 'Customer reports export error 500 at 10:05, twice, and sent a screenshot' } };
@@ -284,7 +286,8 @@ test('an AI agent takes a new chat even with manual assignment, and answers in i
   // the next message gets the whole conversation
   await call('/api/v/messages', { origin: SITE, auth: token, body: { text: 'And on Friday?' } });
   await settle();
-  assert.deepEqual(gemini.at(-1).turns.map(t => t.role), ['user', 'model', 'user']);
+  // (the agent repeats its greeting question here, so there is a second call: the note that it already asked)
+  assert.deepEqual(gemini.findLast(g => !/already asked this earlier/.test(g.turns.at(-1).text) && /Answer with JSON only/.test(g.system)).turns.map(t => t.role), ['user', 'model', 'user']);
 });
 
 test('an AI agent hands the chat to a human when asked, and does not take it back', async () => {
@@ -1321,4 +1324,24 @@ test('translation follows the language the customer writes, and the AI agent kno
   assert.match(aiSystem(), /You cannot change the translation settings/);
   assert.equal(r2.status, 200);
   await call('/api/a/settings', { method: 'PUT', cookie: admin, body: { translation: { enabled: false } } });
+});
+
+test('the AI agent never asks the customer the same question twice', async () => {
+  const r = await call('/api/a/agents', { cookie: admin, body: { kind: 'ai', name: 'שירה', lang: 'en', ai: { prompt: 'Help.', when: 'always' } } });
+  const shira = r.data.agent.id;
+  for (const a of (await call('/api/a/agents', { cookie: admin })).data.agents) {
+    if (a.kind === 'ai' && a.id !== shira && !a.disabled) await call(`/api/a/agents/${a.id}`, { method: 'PATCH', cookie: admin, body: { disabled: true } });
+  }
+  const init = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  const send = async text => { await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text } }); await settle(); };
+  await send('Hi, ask me the order number');
+  const convId = (await call('/api/v/init', { origin: SITE, body: { token: init.data.token, url: SITE + '/' } })).data.conversation.id;
+  const said = async () => (await call(`/api/a/conversations/${convId}`, { cookie: admin })).data.messages.filter(m => m.sender_type === 'agent' && m.kind === 'text').map(m => m.body);
+  assert.deepEqual(await said(), ['Sure. What is your order number?']);
+  // the customer does not answer; the agent wants to ask the very same question again: it is told, and writes something else
+  await send('hmm, ask me the order number again');
+  const all = await said();
+  assert.equal(all.length, 2);
+  assert.equal(all[1], 'Thanks, I will look into it with what I have.');
+  assert.match(gemini.findLast(g => /Answer with JSON only/.test(g.system)).system, /Never ask the customer the same question twice/);
 });
