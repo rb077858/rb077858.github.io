@@ -399,6 +399,11 @@ test('Bit: the admin adds a customer who pays by Bit, renews by hand; the custom
   // revenue: counted with no fee
   b = await (await admin('/api/admin/sites/timlul/billing')).json();
   assert.equal(b.stats.collected_30d[0].gross, before + 15);
+  const others = b.subscriptions.filter(x => x.status === 'ACTIVE' && !x.bit).length;
+  assert.equal(b.stats.active, others + 1, 'the Bit customer counts as an active subscriber');
+  assert.equal(b.plans.find(p => p.id === 'timlul:pro').subscribers, b.subscriptions.filter(x => x.status === 'ACTIVE' && x.plan_id === 'timlul:pro').length);
+  const ov = await (await admin('/api/admin/stats')).json();
+  assert.equal(ov.billing.by_site.filter(x => x.site_id === 'timlul').reduce((n, x) => n + x.n, 0), others + 1, 'and in the overview');
 
   // "paid" again: a month more from the end of the paid one
   r = await admin(`/api/admin/subscriptions/${encodeURIComponent(row.id)}/paid`, { months: 1 });

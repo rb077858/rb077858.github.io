@@ -1600,7 +1600,10 @@
     const mrr = subs.reduce((a, s) => a + toIls(s.price, s.currency), 0);
     const packs = (b.month || []).reduce((a, m) => ({ total: a.total + toIls(m.total, m.currency), n: a.n + m.n }), { total: 0, n: 0 });
     const income = mrr + packs.total;
-    const fees = income * 0.034 + 1.2 * (subs.length + packs.n);
+    // Bit payments carry no PayPal fee.
+    const viaPaypal = subs.filter(s => !s.bit);
+    const feeBase = viaPaypal.reduce((a, s) => a + toIls(s.price, s.currency), 0) + packs.total;
+    const fees = feeBase * 0.034 + 1.2 * (viaPaypal.length + packs.n);
     const cost = f.cost_30d_usd * (f.usd_ils || 3.2);
     const profit = income - fees - cost;
     const pct = income > 0 ? Math.round(profit / income * 100) : null;
@@ -1608,7 +1611,7 @@
     return `<section class="panel money">
       <h2>החודש, בערך <span class="hint" style="margin:0;font-weight:500">${f.source === 'openai' ? 'עלויות לפי OpenAI' : 'עלויות לפי הערכה'}</span></h2>
       <div class="money-row">
-        <div><div class="l">מנויים פעילים</div><div class="n">${ils(mrr)}</div><div class="s">${subs.length} מנויים לחודש</div></div>
+        <div><div class="l">מנויים פעילים</div><div class="n">${ils(mrr)}</div><div class="s">${subs.length} מנויים לחודש${subs.length > viaPaypal.length ? ` (${subs.length - viaPaypal.length} בביט)` : ''}</div></div>
         <span class="op">+</span>
         <div><div class="l">חבילות ב-30 יום</div><div class="n">${ils(packs.total)}</div><div class="s">${packs.n} רכישות</div></div>
         <span class="op">−</span>
