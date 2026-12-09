@@ -108,6 +108,7 @@ before(async () => {
         if (/buy a pack/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Here is the pack.', handoff: false, pack: { pack_id: 'timlul:pack100' } }) }] } }] });
         if (/pay me/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'I asked a colleague to send you the payment link.', handoff: false, pay: { amount: /huge/.test(last) ? 900 : 30, description: 'Extra pack' } }) }] } }] });
         if (/\bbye\b/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Bye, take care!', handoff: false, close: true }) }] } }] });
+        if (/stop translating/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Okay, I stopped the translation.', handoff: false, translate: { mode: 'off' } }) }] } }] });
         if (/gift/i.test(last)) {
           const gift = { site_id: 'timlul', features: { minutes: /big/.test(last) ? 500 : 20 }, note: 'compensation', why: /nowhy/.test(last) ? undefined : { type: 'fault', problem: 'The export failed twice with error 500', evidence: /bogus/.test(last) ? 'The customer says so' : 'Customer reports export error 500 at 10:05, twice, and sent a screenshot' } };
           return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'I am arranging a gift for you.', handoff: false, gift }) }] } }] });
@@ -115,6 +116,11 @@ before(async () => {
         const reply = /אנושי|human/.test(last) ? { reply: 'I will hand you over to a colleague.', handoff: true, pay: null } : { reply: 'Hi! We open at 9. How can I help?', handoff: false, pay: null };
         return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(reply) }] } }] });
       }
+      // translation (only when an admin turned it on): the language of a message, and a fake translation of it
+      const sys0 = body.systemInstruction.parts[0].text;
+      const heb = /[\u0590-\u05ff]/.test(last);
+      if (/You identify the language/.test(sys0)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ lang: heb ? 'he' : 'en' }) }] } }] });
+      if (/You translate customer-support chat messages into/.test(sys0)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ source: heb ? 'he' : 'en', text: `[${last}]` }) }] } }] });
       return Response.json({ candidates: [{ content: { parts: [{ text: '{"lang":"he"}' }] } }] });
     },
   });
@@ -1251,4 +1257,68 @@ test('a question to a colleague does not depend on the pop-up: it stays in a lis
   assert.equal((await call('/api/a/counts', { cookie: admin })).data.counts.asks, openBefore);
   assert.ok(!(await call('/api/a/conversations?view=asks', { cookie: admin })).data.conversations.some(c => c.id === convId));
   assert.equal(agentMe !== adminId, true);
+});
+
+test('translation follows the language the customer writes, and the AI agent knows it and may control it', async () => {
+  await call('/api/a/settings', { method: 'PUT', cookie: admin, body: { translation: { enabled: true } } });
+  const r = await call('/api/a/agents', { cookie: admin, body: {
+    kind: 'ai', name: 'טל', lang: 'he', ai: { prompt: 'Help customers.', when: 'always' }, perms: { translate: { on: true } },
+  } });
+  assert.equal(r.status, 200);
+  const tal = r.data.agent.id;
+  for (const a of (await call('/api/a/agents', { cookie: admin })).data.agents) {
+    if (a.kind === 'ai' && a.id !== tal && !a.disabled) await call(`/api/a/agents/${a.id}`, { method: 'PATCH', cookie: admin, body: { disabled: true } });
+  }
+  const view = async id => (await call(`/api/a/conversations/${id}`, { cookie: admin })).data;
+  const aiSystem = () => gemini.findLast(g => /Answer with JSON only/.test(g.system)).system;
+
+  // a Hebrew customer, a Hebrew agent: nothing to translate
+  const init = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  const send = async text => { await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text } }); await settle(); };
+  await send('שלום, יש לי שאלה על התוכנית');
+  const convId = (await call('/api/v/init', { origin: SITE, body: { token: init.data.token, url: SITE + '/' } })).data.conversation.id;
+  let d = await view(convId);
+  assert.equal(d.conversation.assigned_agent_id, tal);
+  assert.equal(d.conversation.translate, 'off');
+  // what the agent knows about it
+  assert.match(aiSystem(), /Translation:/);
+  assert.match(aiSystem(), /Right now it is OFF/);
+  assert.match(aiSystem(), /You may control it/);
+  assert.match(aiSystem(), /Control the automatic translation of this chat/);
+
+  // the customer switches to English: it turns on by itself, and what they wrote is translated for the agent
+  await send('Actually I would like to write in English please');
+  d = await view(convId);
+  assert.equal(d.conversation.translate, 'on');
+  assert.equal(d.conversation.visitor_lang, 'en');
+  assert.ok(d.messages.some(m => m.kind === 'event' && /התרגום הופעל אוטומטית/.test(m.body)));
+  assert.match(aiSystem(), /Right now it is ON/);
+  assert.match(aiSystem(), /if they switch, it switches by itself/);
+  const theirs = d.messages.find(m => m.sender_type === 'visitor' && /Actually/.test(m.body));
+  assert.equal(theirs.meta.tr?.lang, 'he', 'what they wrote is translated for the agent');
+
+  // and back to Hebrew: it turns off by itself
+  await send('תודה רבה, הבנתי עכשיו');
+  d = await view(convId);
+  assert.equal(d.conversation.translate, 'off');
+  assert.ok(d.messages.some(m => m.kind === 'event' && /עבר לכתוב בשפת הנציג/.test(m.body)));
+
+  // the AI agent turns it off by hand when asked, and it stays off whatever the customer writes
+  await send('Please stop translating, I read Hebrew');
+  d = await view(convId);
+  assert.equal(d.conversation.translate, 'off');
+  assert.equal(d.conversation.translate_manual, 1);
+  assert.ok(d.messages.some(m => m.kind === 'event' && /כיבה\/תה את התרגום/.test(m.body)));
+  await send('And now English again, thank you very much');
+  assert.equal((await view(convId)).conversation.translate, 'off', 'by hand means it does not follow');
+
+  // an AI agent without the permission is told that it cannot, and its "translate" is ignored
+  const r2 = await call('/api/a/agents', { cookie: admin, body: { kind: 'ai', name: 'גל', lang: 'he', ai: { prompt: 'x', when: 'always' } } });
+  await call(`/api/a/agents/${tal}`, { method: 'PATCH', cookie: admin, body: { disabled: true } });
+  const init2 = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/', title: 't', site: 'timlul' } });
+  await call('/api/v/messages', { origin: SITE, auth: init2.data.token, body: { text: 'שלום' } });
+  await settle();
+  assert.match(aiSystem(), /You cannot change the translation settings/);
+  assert.equal(r2.status, 200);
+  await call('/api/a/settings', { method: 'PUT', cookie: admin, body: { translation: { enabled: false } } });
 });

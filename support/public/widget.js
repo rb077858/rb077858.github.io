@@ -299,6 +299,11 @@
     ' .open .backdrop{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);animation:fade .25s both}',
     ' .panel.formmode{height:auto;max-height:min(78dvh,var(--h))}',
     ' .panel{position:fixed;left:10px;right:10px;top:auto;bottom:max(10px,env(safe-area-inset-bottom));width:auto;height:min(78vh,640px);height:min(78dvh,var(--h));border-radius:var(--r-panel);transform-origin:bottom center}',
+    // The keyboard is open (see trackViewport): the sheet sits right above it and takes the room that is left, so the
+    // messages, the field and the send button are all in view. Fields are 16px: smaller ones make iOS zoom the page in.
+    ' :host([data-kbd]) .panel,:host([data-kbd]) .panel.formmode{left:6px;right:6px;bottom:calc(var(--rc-kb,0px) + 6px);height:calc(var(--rc-vvh,100dvh) - 12px);max-height:calc(var(--rc-vvh,100dvh) - 12px);animation:none}',
+    ' :host([data-kbd]) .panel.formmode{height:auto}',
+    ' .composer textarea,.input{font-size:16px}',
     ' .panel.in{animation:sheetin .48s cubic-bezier(.22,1,.36,1) both}.panel.out{animation:sheetout .28s cubic-bezier(.4,0,1,1) both}',
     ' @keyframes sheetin{from{opacity:.6;transform:translateY(105%)}to{opacity:1;transform:none}}',
     ' @keyframes sheetout{from{opacity:1;transform:none}to{opacity:.6;transform:translateY(105%)}}',
@@ -553,6 +558,7 @@
   // ---------------------------------------------------------------------------
   function setOpen(open) {
     if (S.open === open) return;
+    if (!open) { try { var act = shadow && shadow.activeElement; if (act && act.blur) act.blur(); } catch (e) { /* nothing focused */ } }
     S.open = open; S.menu = false; S.emoji = false; S.teaser = false;
     S.animAt = Date.now();
     sstore(SS_OPEN, open ? '1' : null);
@@ -1106,7 +1112,7 @@
       sendTyping('');
       sendMessage(text);
     }
-    var sendBtn = h('button', { class: 'cbtn sendbtn' + (ta.value.trim() ? ' ready' : ''), 'aria-label': T('send'), html: ICON.send, onclick: doSend });
+    var sendBtn = h('button', { class: 'cbtn sendbtn' + (ta.value.trim() ? ' ready' : ''), 'aria-label': T('send'), html: ICON.send, onclick: doSend, onmousedown: function (e) { e.preventDefault(); } /* keeps the keyboard open */ });
     var fileInput = h('input', { type: 'file', class: 'hide', accept: 'image/*,.pdf,.doc,.docx,.txt,.zip,.xls,.xlsx', onchange: function (e) { uploadFile(e.target.files[0]); e.target.value = ''; } });
     setTimeout(function () { autosize(ta); }, 0);
     return h('div', { class: 'foot' }, [
@@ -1222,7 +1228,7 @@
     }
     if (activeName) {
       var el = activeName === 'composer' ? shadow.querySelector('.composer textarea') : activeName === 'formtext' ? shadow.querySelector('.card textarea') : shadow.querySelector('[name="' + activeName + '"]');
-      if (el) { el.focus(); try { if (selStart != null) el.selectionStart = el.selectionEnd = selStart; } catch (e) { /* not a text field */ } }
+      if (el) { try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); } try { if (selStart != null) el.selectionStart = el.selectionEnd = selStart; } catch (e) { /* not a text field */ } }
     }
   }
 
@@ -1234,6 +1240,33 @@
   // ---------------------------------------------------------------------------
   // Boot
   // ---------------------------------------------------------------------------
+  // On a phone the keyboard covers part of the page: the visual viewport shrinks (iOS, and Chrome on Android), but the page
+  // keeps its size, so a bottom sheet stays behind the keyboard. The sheet is fitted to what is really visible.
+  function trackViewport() {
+    var vv = window.visualViewport;
+    if (!vv) return;
+    var frame = 0;
+    function fit() {
+      frame = 0;
+      var phone = window.innerWidth <= 480;
+      var kb = phone ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+      var up = phone && S.open && kb > 100;
+      host.style.setProperty('--rc-kb', (up ? kb : 0) + 'px');
+      host.style.setProperty('--rc-vvh', Math.round(vv.height) + 'px');
+      var was = host.hasAttribute('data-kbd');
+      if (up) host.setAttribute('data-kbd', ''); else host.removeAttribute('data-kbd');
+      // the newest message stays in view when the keyboard opens or closes
+      if (up !== was) { bodyScroll.stick = true; requestAnimationFrame(keepBottom); setTimeout(keepBottom, 250); }
+    }
+    var schedule = function () { if (!frame) frame = requestAnimationFrame(fit); };
+    vv.addEventListener('resize', schedule);
+    vv.addEventListener('scroll', schedule);
+    window.addEventListener('orientationchange', function () { setTimeout(fit, 300); });
+    shadow.addEventListener('focusin', function (e) {
+      if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) setTimeout(function () { fit(); bodyScroll.stick = true; keepBottom(); }, 300);
+    });
+  }
+
   function mount() {
     host = document.createElement('div');
     host.id = 'reem-chat';
@@ -1245,6 +1278,7 @@
     if (!document.querySelector('link[data-reemchat-font]')) {
       document.head.appendChild(h('link', { rel: 'stylesheet', 'data-reemchat-font': '1', href: 'https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap' }));
     }
+    trackViewport();
     document.addEventListener('click', function (e) { if (S.menu && !host.contains(e.target)) { S.menu = false; render(); } });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && S.open) { if (S.lightbox) { S.lightbox = null; render(); } else setOpen(false); } });
   }

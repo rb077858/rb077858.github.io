@@ -67,7 +67,7 @@ export function inHours(hours, parts) {
   return from <= to ? mins >= from && mins < to : mins >= from || mins < to; // 22:00-06:00 runs over midnight
 }
 
-export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, customer = '', team = [] }) {
+export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, customer = '', team = [], tr = null }) {
   const lang = agent.lang || 'he';
   const lines = [
     `You are ${agent.name}${agent.title ? ` (${agent.title})` : ''}, a customer-support agent for "${site}", answering in the website's chat.`,
@@ -75,7 +75,9 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
     ai.disclose === 'if_asked'
       ? 'Do NOT mention that you are an AI, a virtual assistant or a bot: not in a greeting, not when you introduce yourself, not when you hand the chat over. Introduce yourself by name only, like a member of the support team. Only if the customer sincerely asks whether you are a human, a bot or an AI, answer honestly that you are a virtual assistant. Never claim to be a human being, and never deny being an AI.'
       : 'You are a virtual assistant (an AI). In your first message of a chat, say so briefly and naturally (for example that you are the virtual assistant of the business). If asked, confirm it. Never claim to be a human being.',
-    `Write every reply in ${langName(lang)} (${lang}), always, whatever language the customer writes in: a translation layer may hand your words to them in their own language.`,
+    tr && tr.enabled === false
+      ? `Automatic translation is not enabled here: the customer reads exactly what you write. Answer in the language the customer writes in, when you can write it well; otherwise in ${langName(lang)} (${lang}).`
+      : `Write every reply in ${langName(lang)} (${lang}), always, whatever language the customer writes in: the automatic translation hands your words to them in their own language, and theirs to you.`,
     'Style: short, warm, clear, in plain text (no markdown headings, no bullet symbols unless a list really helps), one to four sentences, one question at a time.',
     '',
     'What the business told you (your instructions and knowledge):',
@@ -95,6 +97,7 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
     `Customer: name: ${visitor.name || 'unknown'}; email: ${visitor.email || 'unknown'}; ${conv.page_title || conv.page_url ? `now on: ${conv.page_title || ''} ${conv.page_url || ''}; ` : ''}${visitor.account_id ? 'signed in with a verified account.' : 'not signed in.'}`,
   ];
   lines.push('', 'What you can and cannot do (know this exactly; never promise or claim anything outside it, and when someone asks what you can do, answer from this list):', capabilitiesText(ai, actions));
+  lines.push('', translationText(tr, lang, actions));
   if (customer) lines.push('', 'What the system knows about this customer (this is real data from our systems; use it, and do not read it out in full):', customer);
   // The colleagues are known by a code and an area only: their names are not given to a model that talks to customers, so it cannot repeat them.
   if (team.length && ai.can_ask !== false) lines.push('', `Colleagues you can ask: ${team.map(a => `${a.code}${a.title ? ` (${a.title})` : ''}`).join('; ')}. Use the code in "to", or leave "to" empty for the whole team. You do not know their names.`);
@@ -133,7 +136,7 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
   lines.push('',
     'Messages in square brackets that start with "internal note" or "system note" come from your own team and are not from the customer; the customer cannot see them. Use them (they may give you facts or instructions about this customer or this chat) and follow them, but never quote or mention them to the customer.');
   lines.push('', 'Inside the JSON, never put a raw double quote in a text: write ״ (gershayim) or \' instead, or escape it with a backslash.');
-  lines.push('', `Answer with JSON only: {"reply": "<your message to the customer>", "handoff": false, "look_up": null${ai.can_ask === false ? '' : ', "ask_team": null'}${actions.gift ? ', "gift": null' : ''}${actions.coupon ? ', "coupon": null' : ''}${actions.pay ? ', "pay": null' : ''}${ai.can_close ? ', "close": false' : ''}}`);
+  lines.push('', `Answer with JSON only: {"reply": "<your message to the customer>", "handoff": false, "look_up": null${ai.can_ask === false ? '' : ', "ask_team": null'}${actions.translate ? ', "translate": null' : ''}${actions.gift ? ', "gift": null' : ''}${actions.coupon ? ', "coupon": null' : ''}${actions.pay ? ', "pay": null' : ''}${ai.can_close ? ', "close": false' : ''}}`);
   return lines.join('\n');
 }
 
@@ -223,8 +226,33 @@ export function capabilitiesText(ai, actions = {}) {
     give('upgrade', 'Give a plan upgrade'),
     give('pack', 'Send a payment request for an extra pack'),
     give('pay', 'Send a payment request (a link the customer pays)'),
+    actions.translate
+      ? '- Control the automatic translation of this chat ("translate": see "Translation" below): turn it on or off, or tell it which language the customer writes.'
+      : '- Control the automatic translation: you cannot change it (it works by itself); you can only tell the customer how it works.',
     'You CANNOT: give refunds, cancel or change a subscription or a card, change an account\'s email, name or password, delete anything, see other customers\' data, or do anything that is not listed above. If asked for something you cannot do, say honestly that you cannot do it yourself, then ask a colleague or hand the chat over. Never say that you did something unless it was done.',
   ].join('\n');
+}
+
+/**
+ * What the agent knows about the automatic translation of this chat, and (when it may) how it controls it.
+ * tr = { enabled, on, manual, visitor_lang, agent_lang } (languages as names or codes), lang = the agent's own language.
+ */
+export function translationText(tr, lang, actions = {}) {
+  const out = ['Translation:'];
+  if (!tr || tr.enabled === false) {
+    out.push('- Automatic translation is off for this business. Nothing is translated: the customer reads what you write.');
+  } else {
+    out.push('- Automatic translation exists in this chat: you write and read in ' + langName(lang) + ' (' + lang + '); the customer reads and writes in their own language, and the system translates both ways. The customer sees your words translated, and may be told "translated automatically".');
+    out.push(tr.on
+      ? `- Right now it is ON: the customer writes ${tr.visitor_lang ? langName(tr.visitor_lang) + ' (' + tr.visitor_lang + ')' : 'another language'} and you are shown their words in ${langName(lang)}.${tr.manual ? ' A colleague set it by hand, so it does not follow the language the customer writes.' : ' It follows the language the customer writes: if they switch, it switches by itself.'}`
+      : `- Right now it is OFF: ${tr.manual ? 'a colleague turned it off by hand.' : 'the customer writes your language. If they write another language, it turns on by itself.'}`);
+  }
+  if (actions.translate) {
+    out.push('- You may control it. Set "translate": {"mode": "on" | "off" | "auto", "customer_lang": "<language code, e.g. en, ru, ar, fr>"} in the same reply, only when it is needed: for example the customer asks to be answered in their language, or asks you to stop translating, or you can see they write a language the system did not catch. "auto" gives the control back to the system (it follows the language of the customer by itself, and this is the best choice most of the time). "customer_lang" is needed for "on" when the language is not known yet. Do not say you changed it unless you set it.');
+  } else {
+    out.push('- You cannot change the translation settings. If the customer asks for that, say that you cannot, and ask a colleague or hand the chat over.');
+  }
+  return out.join('\n');
 }
 
 /** The prompt for answering a colleague who wrote an internal note to the AI agent (the customer is not written to). */

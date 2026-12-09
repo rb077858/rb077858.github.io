@@ -105,6 +105,8 @@ export async function converse(cfg, system, turns) {
     look_up: r?.look_up ? String(r.look_up).slice(0, 40) : '',
     ask_team: r?.ask_team && (typeof r.ask_team === 'string' || typeof r.ask_team === 'object') ? r.ask_team : null,
     close: r?.close === true,
+    // it asked to change the translation of this chat: { mode: 'on' | 'off' | 'auto', customer_lang }
+    translate: r?.translate && typeof r.translate === 'object' ? r.translate : null,
   };
 }
 

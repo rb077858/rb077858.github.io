@@ -2343,7 +2343,7 @@ export class ChatHub extends DurableObject {
     const actions = await this.aiActionOptions(agent, ai, conv);
     const team = this.q(`SELECT id, name, title FROM agents WHERE kind = 'human' AND disabled = 0 AND password_hash IS NOT NULL ORDER BY name`).map((a, i) => ({ ...a, code: `t${i + 1}` }));
     // To the model: a code and an area for each colleague, never a name.
-    const system = systemPrompt({ agent, ai, site: conv.site_name || this.settings.site_name, visitor, conv, actions, customer: await this.aiCustomerInfo(conv, visitor), team: team.map(a => ({ code: a.code, title: a.title })) });
+    const system = systemPrompt({ agent, ai, site: conv.site_name || this.settings.site_name, visitor, conv, actions, customer: await this.aiCustomerInfo(conv, visitor), team: team.map(a => ({ code: a.code, title: a.title })), tr: { enabled: !!this.aiConfig(), on: conv.translate === 'on', manual: !!conv.translate_manual, visitor_lang: conv.visitor_lang, agent_lang: conv.agent_lang || agent.lang } });
     const history = this.q(`SELECT * FROM (SELECT * FROM messages WHERE conv_id = ? ORDER BY id DESC LIMIT 50) ORDER BY id`, convId);
     const staffNames = this.q(`SELECT name FROM agents WHERE id != ?`, agent.id).map(a => a.name);
     const turns = turnsFor(history, agent.lang || 'he', { hide: staffNames });
@@ -2357,7 +2357,7 @@ export class ChatHub extends DurableObject {
         for (let attempt = 0; !out && attempt < 2; attempt++) {
           try { out = await converse(cfg, system, turns); } catch (e) { console.error('ai agent reply', e?.message || e); }
           // an empty answer is no answer, unless it is doing something, or waiting for a colleague
-          if (out && !out.reply && !(out.look_up || out.ask_team || out.handoff || reason === 'note')) out = null;
+          if (out && !out.reply && !(out.look_up || out.ask_team || out.handoff || out.translate || reason === 'note')) out = null;
         }
       } finally {
         typing(false);
@@ -2366,6 +2366,10 @@ export class ChatHub extends DurableObject {
 
       const fresh = this.one('SELECT * FROM conversations WHERE id = ?', convId);
       if (!fresh || fresh.status !== 'open' || fresh.assigned_agent_id !== agent.id || fresh.ai_off) return; // someone took the chat meanwhile
+      // The translation: set before it speaks, so that the words it is about to say go out the way it meant.
+      if (out.translate && actions.translate) {
+        try { this.aiSetTranslation(fresh, agent, out.translate); } catch (e) { turns.push({ role: 'user', text: `[system note: the translation was not changed: ${e?.message || e}. Do not say that you changed it.]` }); }
+      }
       // A gift or a coupon it offers: given (or put in front of a human) before it speaks, so that it never says "done" about something that wasn't.
       let failure = '';
       for (const kind of ['gift', 'coupon', 'pay', 'upgrade', 'pack']) {
@@ -2907,6 +2911,7 @@ export class ChatHub extends DurableObject {
   async aiActionOptions(agent, ai, conv) {
     const out = {};
     const modes = ai.actions || {};
+    if (this.aiConfig() && this.permFor(agent, 'translate', conv)) out.translate = true;
     const wanted = ['gift', 'coupon', 'pay', 'upgrade', 'pack'].filter(k => modes[k] && modes[k] !== 'off' && this.permFor(agent, k, conv));
     if (!wanted.length || !this.env.SSO_SERVICE_KEY) return out;
     let cat;
@@ -3149,6 +3154,15 @@ export class ChatHub extends DurableObject {
     }
   }
 
+  langLabel(c) {
+    try { return new Intl.DisplayNames(['he'], { type: 'language' }).of(c) || c; } catch { return c; }
+  }
+
+  /** A word like "ok" or "👍" says nothing about the language. */
+  enoughLetters(text) {
+    return (String(text || '').match(/\p{L}/gu) || []).length >= 3;
+  }
+
   /** Every customer message: find out their language; once translation is on, translate it for the agent. */
   async afterVisitorMessage(convId, msgId) {
     try { await this.translateVisitorMessage(convId, msgId); } finally {
@@ -3162,19 +3176,36 @@ export class ChatHub extends DurableObject {
     if (!ai) return;
     const conv = this.one('SELECT * FROM conversations WHERE id = ?', convId);
     const msg = this.one('SELECT * FROM messages WHERE id = ?', msgId);
-    if (!conv || !msg || msg.kind !== 'text' || conv.translate === 'off' || conv.demo) return;
+    if (!conv || !msg || msg.kind !== 'text' || conv.demo) return;
+    if (conv.translate === 'off' && conv.translate_manual) return; // someone turned it off by hand: it stays off
     try {
       if (conv.translate === 'on' && conv.agent_lang) {
         const tr = await translate(ai, msg.body, conv.agent_lang);
         if (tr.source && tr.source !== conv.agent_lang) {
           this.patchMessageMeta(msg.id, { tr: { lang: conv.agent_lang, from: tr.source, text: tr.text } });
-          if (!conv.translate_manual && tr.source !== conv.visitor_lang) this.setConvLangs(conv, { visitor_lang: tr.source });
+          // They switched to another language: the translation follows it.
+          if (!conv.translate_manual && tr.source !== conv.visitor_lang) {
+            this.setConvLangs(conv, { visitor_lang: tr.source });
+            this.addEvent(conv, 'note', `הלקוח עבר לכתוב ב${this.langLabel(tr.source)}, התרגום התעדכן`);
+          }
+        } else if (tr.source && !conv.translate_manual && this.enoughLetters(msg.body)) {
+          // They switched to the agent's own language: nothing left to translate (it turns on again if they switch back).
+          this.setConvLangs(conv, { visitor_lang: tr.source, translate: 'off' });
+          this.addEvent(conv, 'note', 'הלקוח עבר לכתוב בשפת הנציג, התרגום כובה אוטומטית');
         }
       } else {
+        // Translation is off or not decided yet: keep listening. A customer who starts writing another language switches it on.
+        if (!this.enoughLetters(msg.body)) return;
         const lang = await detectLanguage(ai, msg.body);
-        if (lang && lang !== conv.visitor_lang && !conv.translate_manual) {
+        if (!lang) return;
+        if (lang !== conv.visitor_lang && !conv.translate_manual) {
           this.setConvLangs(conv, { visitor_lang: lang });
-          this.decideTranslation(conv);
+          if (!conv.translate) this.decideTranslation(conv);
+        }
+        if (conv.translate === 'off' && !conv.translate_manual && conv.agent_lang && lang !== conv.agent_lang) {
+          this.setConvLangs(conv, { visitor_lang: lang, translate: 'on' });
+          this.addEvent(conv, 'note', `הלקוח עבר לכתוב ב${this.langLabel(lang)}, התרגום הופעל אוטומטית`);
+          await this.translateBacklog(convId); // before the AI agent (if it is the one answering) reads the message
         }
       }
     } catch (e) {
@@ -3212,6 +3243,12 @@ export class ChatHub extends DurableObject {
   async setTranslation(request, me, conv) {
     this.requirePerm(me, 'translate', conv);
     const b = await readJson(request);
+    this.applyTranslationSettings(conv, me, b);
+    return json({ conversation: this.convSummary(conv.id) });
+  }
+
+  /** Set the translation of a chat by hand (an agent with the permission, or the AI agent that has it). Throws when it cannot be done. */
+  applyTranslationSettings(conv, me, b, meta = {}) {
     const mode = ['auto', 'on', 'off'].includes(b.mode) ? b.mode : 'auto';
     const visitorLang = b.visitor_lang !== undefined ? cleanLang(b.visitor_lang) : conv.visitor_lang;
     const agentLang = b.agent_lang !== undefined ? cleanLang(b.agent_lang) : conv.agent_lang;
@@ -3229,8 +3266,20 @@ export class ChatHub extends DurableObject {
     const name = c => LANGS[c] ? new Intl.DisplayNames(['he'], { type: 'language' }).of(c) : c;
     this.addEvent(conv, 'note', mode === 'off'
       ? `${me.name} כיבה/תה את התרגום בשיחה`
-      : mode === 'on' ? `${me.name} הפעיל/ה תרגום: ${name(visitorLang)} ⇄ ${name(agentLang)}` : `${me.name} החזיר/ה את התרגום למצב אוטומטי`);
-    return json({ conversation: this.convSummary(conv.id) });
+      : mode === 'on' ? `${me.name} הפעיל/ה תרגום: ${name(visitorLang)} ⇄ ${name(agentLang)}` : `${me.name} החזיר/ה את התרגום למצב אוטומטי`, meta);
+  }
+
+  /** The AI agent controls the translation (it has the permission): same rules as for a person. */
+  aiSetTranslation(conv, agent, req) {
+    if (!req || typeof req !== 'object') return;
+    const mode = ['auto', 'on', 'off'].includes(req.mode) ? req.mode : null;
+    if (!mode) throw new Error('mode must be on, off or auto');
+    const fresh = this.one('SELECT * FROM conversations WHERE id = ?', conv.id);
+    const customer = req.customer_lang ? cleanLang(req.customer_lang) : '';
+    if (req.customer_lang && !customer) throw new Error('unknown language code');
+    this.applyTranslationSettings(fresh, agent, {
+      mode, ...(customer ? { visitor_lang: customer } : {}), agent_lang: fresh.agent_lang || agent.lang || undefined,
+    }, { ai: true });
   }
 
   cannedChanged() {
