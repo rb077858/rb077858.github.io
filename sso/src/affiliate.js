@@ -23,6 +23,7 @@
 // every user on their first sign-in to the site (and, on request, to users already there).
 import { HttpError, json, readJson, now, parseJsonField, getCookie, randomToken } from './lib.js';
 import { validateCoupon, couponLabel, ensureBillingSchema } from './billing.js';
+import { getPolicy as phonePolicy } from './phone.js';
 import { ensurePacksSchema } from './packs.js';
 
 const DAY = 86400;
@@ -64,6 +65,8 @@ export async function ensureAffiliateSchema(env) {
     // Add-ons: an optional end date, and the id of a bulk grant (many users at once) so it can be undone as one.
     'ALTER TABLE bonus_grants ADD COLUMN expires_at INTEGER',
     'ALTER TABLE bonus_grants ADD COLUMN batch TEXT',
+    // The welcome gift only for users who verified their phone (the option is per site).
+    'ALTER TABLE welcome_bonus ADD COLUMN needs_phone INTEGER NOT NULL DEFAULT 0',
   ]) {
     try {
       await env.DB.prepare(sql).run();
@@ -292,12 +295,35 @@ export async function welcomeFeatures(env, siteId) {
   return r ? parseJsonField(r.features, {}) : {};
 }
 
-/** First sign-in to a site: the site's welcome gift, once per user. */
+/** Does this site give the welcome gift only to users who verified their phone? (Only while phone verification is on at all.) */
+export async function welcomeNeedsPhone(env, siteId) {
+  await ensureAffiliateSchema(env);
+  const r = await env.DB.prepare('SELECT needs_phone FROM welcome_bonus WHERE site_id = ?').bind(siteId).first();
+  return !!r?.needs_phone && (await phonePolicy(env)).on;
+}
+
+const phoneVerified = async (env, userId) => {
+  const u = await env.DB.prepare('SELECT phone, phone_verified_at FROM users WHERE id = ?').bind(userId).first();
+  return !!(u && u.phone && u.phone_verified_at);
+};
+
+/** First sign-in to a site: the site's welcome gift, once per user (and, if the site asks, only once the phone is verified). */
 export async function grantWelcome(env, userId, siteId) {
   const f = await welcomeFeatures(env, siteId);
   if (!Object.keys(f).length) return;
+  if (await welcomeNeedsPhone(env, siteId) && !(await phoneVerified(env, userId))) return; // it comes when they verify
   const had = await env.DB.prepare("SELECT 1 FROM bonus_grants WHERE user_id = ? AND site_id = ? AND reason = 'welcome'").bind(userId, siteId).first();
   if (!had) await grant(env, siteId, userId, f, 'welcome', null);
+}
+
+/** The user just verified their phone: the welcome gifts that were waiting for it, on the sites they already joined. */
+export async function grantWaitingWelcomes(env, userId) {
+  await ensureAffiliateSchema(env);
+  const { results } = await env.DB.prepare(
+    `SELECT w.site_id FROM welcome_bonus w JOIN access a ON a.site_id = w.site_id AND a.user_id = ? AND a.status = 'active'
+     WHERE w.needs_phone = 1 AND NOT EXISTS (SELECT 1 FROM bonus_grants g WHERE g.site_id = w.site_id AND g.user_id = a.user_id AND g.reason = 'welcome')`,
+  ).bind(userId).all();
+  for (const r of results) await grantWelcome(env, userId, r.site_id);
 }
 
 /** For the dashboard (Plans tab): the gift, and how many users of the site have it or not. */
@@ -310,17 +336,28 @@ export async function welcomeInfo(env, siteId) {
        AND NOT EXISTS (SELECT 1 FROM bonus_grants g WHERE g.site_id = a.site_id AND g.user_id = a.user_id AND g.reason = 'welcome')`,
     ).bind(siteId),
   ]);
-  return { features, label: featuresLabel(features), granted: granted.results[0].n, missing: missing.results[0].n };
+  const needsPhone = !!(await env.DB.prepare('SELECT needs_phone FROM welcome_bonus WHERE site_id = ?').bind(siteId).first())?.needs_phone;
+  let waiting = 0;
+  if (needsPhone) {
+    waiting = (await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM access a JOIN users u ON u.id = a.user_id WHERE a.site_id = ? AND a.status = 'active' AND (u.phone IS NULL OR u.phone_verified_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM bonus_grants g WHERE g.site_id = a.site_id AND g.user_id = a.user_id AND g.reason = 'welcome')`,
+    ).bind(siteId).first()).n;
+  }
+  return { features, label: featuresLabel(features), granted: granted.results[0].n, missing: missing.results[0].n, needs_phone: needsPhone, phone_on: (await phonePolicy(env)).on, waiting };
 }
 
 export async function adminSaveWelcome(request, env, h, siteId) {
   await h.requireAdmin(request, env);
   await ensureAffiliateSchema(env);
   if (!(await h.getSite(env, siteId))) throw new HttpError(404, 'not_found', 'האתר לא נמצא');
-  const features = parseFeatures((await readJson(request)).features, 'מתנת ההצטרפות');
+  const b = await readJson(request);
+  const features = parseFeatures(b.features, 'מתנת ההצטרפות');
   if (Object.keys(features).length) {
-    await env.DB.prepare('INSERT INTO welcome_bonus (site_id, features, updated_at) VALUES (?, ?, ?) ON CONFLICT(site_id) DO UPDATE SET features = excluded.features, updated_at = excluded.updated_at')
-      .bind(siteId, JSON.stringify(features), now()).run();
+    const prev = await env.DB.prepare('SELECT needs_phone FROM welcome_bonus WHERE site_id = ?').bind(siteId).first();
+    const needsPhone = b.needs_phone === undefined ? !!prev?.needs_phone : !!b.needs_phone;
+    await env.DB.prepare('INSERT INTO welcome_bonus (site_id, features, updated_at, needs_phone) VALUES (?, ?, ?, ?) ON CONFLICT(site_id) DO UPDATE SET features = excluded.features, updated_at = excluded.updated_at, needs_phone = excluded.needs_phone')
+      .bind(siteId, JSON.stringify(features), now(), needsPhone ? 1 : 0).run();
   } else {
     await env.DB.prepare('DELETE FROM welcome_bonus WHERE site_id = ?').bind(siteId).run();
   }
@@ -331,9 +368,11 @@ export async function adminBackfillWelcome(request, env, h, siteId) {
   await h.requireAdmin(request, env);
   const f = await welcomeFeatures(env, siteId);
   if (!Object.keys(f).length) throw new HttpError(400, 'no_gift', 'קודם קבעו מה המתנה');
+  const onlyVerified = await welcomeNeedsPhone(env, siteId);
   await env.DB.prepare(
     `INSERT INTO bonus_grants (site_id, user_id, features, reason, ref_user_id, created_at, note)
-     SELECT a.site_id, a.user_id, ?, 'welcome', NULL, ?, '' FROM access a WHERE a.site_id = ? AND a.status = 'active'
+     SELECT a.site_id, a.user_id, ?, 'welcome', NULL, ?, '' FROM access a ${onlyVerified ? 'JOIN users u ON u.id = a.user_id' : ''} WHERE a.site_id = ? AND a.status = 'active'
+     ${onlyVerified ? 'AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL' : ''}
      AND NOT EXISTS (SELECT 1 FROM bonus_grants g WHERE g.site_id = a.site_id AND g.user_id = a.user_id AND g.reason = 'welcome')`,
   ).bind(JSON.stringify(f), now(), siteId).run();
 }

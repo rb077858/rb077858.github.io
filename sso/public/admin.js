@@ -1879,10 +1879,11 @@
         <div class="hint" style="margin:0 0 8px">כל משתמש חדש מקבל את זה פעם אחת, בכניסה הראשונה לאתר. זה מופיע בדף המשתמש בלשונית "תוספות", ואפשר למחוק או להוסיף שם.</div>
         <label>מה מקבלים (JSON שהאתר קורא) <span class="hint">(ריק = בלי מתנה)</span></label>
         <textarea name="features" class="json" rows="2" dir="ltr" placeholder='{"minutes": 10}'>${on ? esc(JSON.stringify(w.features)) : ''}</textarea>
+        <label class="check" style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="needs_phone" ${w.needs_phone ? 'checked' : ''} style="margin-top:3px"><span>רק למי שאימת טלפון<span class="hint" style="display:block;margin:2px 0 0">מי שלא אימת לא מקבל את המתנה בכניסה הראשונה, והיא נוספת לו אוטומטית ברגע שהוא מאמת. ${w.phone_on ? '' : '⚠️ אימות הטלפון כבוי כרגע במערכת, ולכן המתנה ניתנת לכולם עד שיופעל.'}</span></span></label>
         <div class="sheet-actions"><button class="btn btn-primary" type="submit">שמירה</button></div>
       </form>
       ${on ? `<div class="card-s">
-        <div class="hint" style="margin:0">קיבלו: ${w.granted} · משתמשים קיימים שעוד לא קיבלו: ${w.missing}</div>
+        <div class="hint" style="margin:0">קיבלו: ${w.granted} · משתמשים קיימים שעוד לא קיבלו: ${w.missing}${w.needs_phone && w.waiting ? ` (מהם ${w.waiting} ממתינים לאימות טלפון)` : ''}</div>
         ${w.missing ? `<div class="sheet-actions"><button class="btn btn-outline" data-backfill>לתת גם ל-${w.missing} המשתמשים הקיימים</button></div>` : ''}
       </div>` : ''}`);
     const form = $('#wl-form', d);
@@ -1891,7 +1892,7 @@
       e.preventDefault();
       let features;
       try { features = JSON.parse(form.features.value.trim() || '{}'); } catch { return toast('⚠️ ה-JSON לא תקין'); }
-      done(await act(e.submitter, () => api(`/api/admin/sites/${encodeURIComponent(site.id)}/welcome`, { features }, 'PUT'), 'נשמר ✓'));
+      done(await act(e.submitter, () => api(`/api/admin/sites/${encodeURIComponent(site.id)}/welcome`, { features, needs_phone: form.needs_phone.checked }, 'PUT'), 'נשמר ✓'));
     };
     const bf = $('[data-backfill]', d);
     if (bf) bf.onclick = async e => {

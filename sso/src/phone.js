@@ -12,6 +12,7 @@
 //   Admins are never blocked. An admin can skip one user, reset one (their number is cleared and they get a new
 //   period), or give one more time.
 import { HttpError, json, readJson, now, rateLimit, b64urlDecode, utf8 } from './lib.js';
+import { grantWaitingWelcomes } from './affiliate.js';
 
 const DAY = 86400;
 export const GRACE_DEFAULT = 3;
@@ -207,6 +208,7 @@ export async function verify(request, env, h) {
     if (/unique/i.test(String(e?.message || e))) throw new HttpError(409, 'phone_taken', 'המספר הזה כבר משויך לחשבון אחר');
     throw e;
   }
+  try { await grantWaitingWelcomes(env, user.id); } catch (e) { console.error('welcome after phone', e); }
   const fresh = await h.getUserById(env, user.id);
   return json({ phone: stateOf(fresh, await getPolicy(env), h.isAdmin(env, fresh)) });
 }

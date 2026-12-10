@@ -280,3 +280,54 @@ test('the main admin (admin@reembir.com only) is flagged; other admins are not',
   // not an admin yet (ADMIN_EMAILS has only boss@x.com): not flagged either
   assert.equal((await me('pmain')).is_primary_admin, false);
 });
+
+test('the welcome gift can be limited to users who verified their phone: it waits, and comes when they verify', async () => {
+  await policy({ on: true, grace_days: 30 });
+  await db.prepare("UPDATE sites SET phone_gate = 'any_plan' WHERE id = 'timlul'").run();
+  const save = body => call('/api/admin/sites/timlul/welcome', { cookie: 'adm', method: 'PUT', body });
+  const gifts = id => db.prepare("SELECT COUNT(*) AS n FROM bonus_grants WHERE user_id = ? AND site_id = 'timlul' AND reason = 'welcome'").bind(id).first().then(r => r.n);
+  const newUser = async (id, phone) => {
+    await db.prepare('INSERT INTO users (id, email, name, created_at, email_verified, phone, phone_verified_at) VALUES (?, ?, ?, ?, 1, ?, ?)').bind(id, `${id}@x.com`, id, t0, phone || null, phone ? t0 : null).run();
+    await db.prepare('INSERT INTO sessions (id, user_id, client_id, created_at, expires_at) VALUES (?, ?, NULL, ?, ?)').bind(hash('p-' + id), id, t0, t0 + 86400).run();
+  };
+
+  // off by default: everyone gets it
+  let w = (await (await save({ features: { minutes: 10 } })).json()).welcome;
+  assert.equal(w.needs_phone, false);
+  await newUser('wa');
+  assert.equal((await authorize('p-wa')).status, 'ok');
+  assert.equal(await gifts('wa'), 1, 'not limited: given at once');
+
+  // on: a user without a verified phone gets nothing at first, a verified one gets it
+  w = (await (await save({ features: { minutes: 10 }, needs_phone: true })).json()).welcome;
+  assert.equal(w.needs_phone, true);
+  assert.equal(w.phone_on, true);
+  await newUser('wb');
+  await newUser('wc', '+972501110000');
+  await authorize('p-wb');
+  await authorize('p-wc');
+  assert.equal(await gifts('wb'), 0, 'unverified: no gift');
+  assert.equal(await gifts('wc'), 1, 'verified: the gift');
+  w = (await (await save({ features: { minutes: 10 } })).json()).welcome; // saving without the flag keeps it
+  assert.equal(w.needs_phone, true);
+  assert.ok(w.waiting >= 1, 'users on the site are waiting for the phone');
+  const waitingBefore = w.waiting;
+
+  // the existing-users button skips the unverified too
+  await call('/api/admin/sites/timlul/welcome/backfill', { cookie: 'adm', body: {} });
+  assert.equal(await gifts('wb'), 0);
+
+  // they verify: the gift arrives by itself, once
+  assert.equal((await call('/api/phone/verify', { cookie: 'p-wb', body: { id_token: idToken({ phone_number: '+972502220000', firebase: { sign_in_provider: 'phone', identities: { phone: ['+972502220000'] } } }) } })).status, 200);
+  assert.equal(await gifts('wb'), 1, 'given when the phone is verified');
+  assert.equal((await (await save({ features: { minutes: 10 } })).json()).welcome.waiting, waitingBefore - 1, 'one fewer waiting');
+  await authorize('p-wb');
+  assert.equal(await gifts('wb'), 1, 'never twice');
+
+  // phone verification switched off in the system: the option cannot lock everyone out
+  assert.equal((await policy({ on: false, grace_days: 30 })).status, 200);
+  await newUser('wd');
+  await authorize('p-wd');
+  assert.equal(await gifts('wd'), 1, 'no phone check at all, so no one waits for it');
+  await save({ features: {} });
+});
