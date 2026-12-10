@@ -249,7 +249,7 @@ async function resolveAccess(env, user, site, { create = true } = {}) {
   const gate = phone.gateOf(site);
   const phoneBlocked = (await phone.stateFor(env, user, isAdmin(env, user))).blocked;
   let phoneRestricted = false;
-  if (phoneBlocked && (gate.mode === 'any_plan' || (gate.mode === 'plans' && plan && gate.plans.includes(plan.id)))) {
+  if (phoneBlocked && gate.mode === 'any_plan') {
     phoneRestricted = true;
     plan = null; override = {}; expires = null;
   }
@@ -875,7 +875,6 @@ async function adminListSites(request, env) {
         ...s,
         redirect_uris: parseJsonField(s.redirect_uris, []),
         phone_gate: phone.gateOf(s).mode,
-        phone_gate_plans: phone.gateOf(s).plans,
         plans: plans.results.filter(p => p.site_id === s.id).map(p => ({
           ...p,
           features: parseJsonField(p.features, {}),
@@ -913,9 +912,7 @@ async function adminSaveSite(request, env, id) {
   if ('admin_url' in body) await env.DB.prepare('UPDATE sites SET admin_url = ? WHERE id = ?').bind(adminUrl, id).run();
   if ('phone_gate' in body) {
     const gate = phone.GATES.includes(body.phone_gate) ? body.phone_gate : 'site';
-    const mine = new Set((await env.DB.prepare('SELECT id FROM plans WHERE site_id = ?').bind(id).all()).results.map(p => p.id));
-    const list = (Array.isArray(body.phone_gate_plans) ? body.phone_gate_plans : []).map(String).filter(p => mine.has(p));
-    await env.DB.prepare('UPDATE sites SET phone_gate = ?, phone_gate_plans = ? WHERE id = ?').bind(gate, JSON.stringify(list), id).run();
+    await env.DB.prepare('UPDATE sites SET phone_gate = ? WHERE id = ?').bind(gate, id).run();
   }
   if ('mail_from' in body) await env.DB.prepare('UPDATE sites SET mail_from = ? WHERE id = ?').bind(await email.checkFrom(env, body.mail_from), id).run();
   originCache.at = 0;

@@ -86,15 +86,11 @@ export async function stateFor(env, user, isAdmin) {
 // What a site does with someone whose time to verify the phone ran out (set per site in the dashboard):
 //   site      they cannot enter the site
 //   any_plan  they enter, but with no plan at all, not even the free one (the default)
-//   plans     they enter, but not with the listed plans (those plans are taken away for now)
-//   none      nothing changes for them
-export const GATES = ['site', 'any_plan', 'plans', 'none'];
+// (Older values — "only some plans", "no restriction" — are no longer offered and count as the default.)
+export const GATES = ['site', 'any_plan'];
 
 export function gateOf(site) {
-  const mode = GATES.includes(site && site.phone_gate) ? site.phone_gate : 'any_plan';
-  let plans = [];
-  try { plans = JSON.parse((site && site.phone_gate_plans) || '[]'); } catch { plans = []; }
-  return { mode, plans: Array.isArray(plans) ? plans.map(String) : [] };
+  return { mode: site && site.phone_gate === 'site' ? 'site' : 'any_plan' };
 }
 
 /** The sites call this on every request of a signed-in user: blocked from a whole site means signed out of it. */

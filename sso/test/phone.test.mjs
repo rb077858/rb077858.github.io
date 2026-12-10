@@ -240,22 +240,18 @@ test('per site: what a blocked user may do (whole site, no plan at all, chosen p
   assert.equal(u.access.phone_blocked, true);
   assert.equal((await meState('p2')).blocked, true, 'the portal still shows what is missing');
 
-  // only the chosen plans are taken away
-  await siteSave({ phone_gate: 'plans', phone_gate_plans: ['timlul:pro', 'nope'] });
-  u = await info('s2');
-  assert.equal(u.access.plan, null, 'Pro is taken away');
-  const free = await info('s1');
-  assert.equal(free.access.plan.id, 'timlul:free', 'a plan that is not listed stays (the default plan here)');
-  await siteSave({ phone_gate: 'plans', phone_gate_plans: ['timlul:free'] });
-  assert.equal((await info('s2')).access.plan.id, 'timlul:pro');
-  assert.equal((await info('s1')).access.plan, null, 'Free is taken away now');
-
-  // nothing restricted
-  await siteSave({ phone_gate: 'none' });
-  assert.equal((await info('s2')).access.plan.id, 'timlul:pro');
+  // only two choices now: in (with no plan) or out. The old "some plans" and "no restriction" values count as "in"
+  await db.prepare("UPDATE sites SET phone_gate = 'plans', phone_gate_plans = '[\"timlul:pro\"]' WHERE id = 'timlul'").run();
+  assert.equal((await info('s2')).access.plan, null, 'an old value behaves like the default: no plan');
+  await db.prepare("UPDATE sites SET phone_gate = 'none' WHERE id = 'timlul'").run();
+  assert.equal((await info('s2')).access.plan, null);
+  assert.equal((await (await call('/api/admin/sites', { cookie: 'adm' })).json()).sites[0].phone_gate, 'any_plan');
+  await siteSave({ phone_gate: 'plans' });
+  assert.equal((await (await call('/api/admin/sites', { cookie: 'adm' })).json()).sites[0].phone_gate, 'site', 'a value that is no longer offered is not accepted');
+  await siteSave({ phone_gate: 'any_plan' });
   // saving the site from another screen (no phone fields) keeps the choice
   await siteSave({});
-  assert.equal((await (await call('/api/admin/sites', { cookie: 'adm' })).json()).sites[0].phone_gate, 'none');
+  assert.equal((await (await call('/api/admin/sites', { cookie: 'adm' })).json()).sites[0].phone_gate, 'any_plan');
   // admins and verified users are untouched
   await siteSave({ phone_gate: 'any_plan' });
   assert.ok((await info('sadm')).access.phone_blocked === undefined);

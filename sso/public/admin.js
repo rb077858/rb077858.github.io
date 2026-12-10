@@ -1335,7 +1335,6 @@
       default_plan: form.default_plan.value || null,
       admin_url: form.admin_url.value.trim() || null,
       phone_gate: form.phone_gate.value,
-      phone_gate_plans: [...form.querySelectorAll('[name=phone_gate_plan]:checked')].map(x => x.value),
     };
   }
 
@@ -1349,10 +1348,8 @@
   }
 
   const PHONE_GATES = {
-    any_plan: 'נכנס, אבל בלי אף תוכנית (גם לא החינמית)',
-    plans: 'נכנס, אבל בלי התוכניות שאבחר',
-    site: 'לא יכול להיכנס לאתר בכלל',
-    none: 'אין הגבלה, האתר פתוח לו',
+    any_plan: 'יכול להיכנס (בלי תוכנית, גם לא החינמית)',
+    site: 'לא יכול להיכנס לאתר',
   };
 
   function siteForm(site, isNew) {
@@ -1373,9 +1370,6 @@
         </div>
         <label>משתמש שנגמר לו הזמן לאמת טלפון</label>
         <select name="phone_gate">${Object.entries(PHONE_GATES).map(([k, l]) => `<option value="${k}" ${(site.phone_gate || 'any_plan') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <div class="phone-gate-plans" ${(site.phone_gate || 'any_plan') === 'plans' ? '' : 'hidden'} style="margin-top:8px">
-          ${(site.plans || []).length ? (site.plans || []).map(p => `<label style="display:inline-flex;align-items:center;gap:6px;margin-inline-end:14px"><input type="checkbox" name="phone_gate_plan" value="${esc(p.id)}" ${(site.phone_gate_plans || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('') : '<span class="hint">אין עדיין תוכניות באתר.</span>'}
-        </div>
         <div class="hint">חל רק על מי שהאימות בטלפון נדרש ממנו והזמן נגמר (ראו "אימות טלפון" בסקירה). הוא תמיד יכול להתחבר ל-login.reembir.com ולנהל את החשבון, ולאמת. האתר מקבל <span class="mono ltr">access.phone_blocked</span>.</div>
         <label>כתובת ממשק הניהול של האתר <span class="hint">(לא חובה)</span></label>
         <input name="admin_url" dir="ltr" value="${esc(site.admin_url || '')}" placeholder="https://my-project.reembir.com/admin/">
@@ -2677,7 +2671,6 @@
       <section class="panel"><h2>מפתח שרת</h2>${keyBox(site)}</section>`;
     renderMailPanel($('#mail-panel', body), site);
     const form = $('.site-form', body);
-    form.phone_gate.onchange = () => { $('.phone-gate-plans', form).hidden = form.phone_gate.value !== 'plans'; };
     form.onsubmit = async e => {
       e.preventDefault();
       const r = await act(e.submitter, () => api('/api/admin/sites/' + encodeURIComponent(site.id), siteBody(form), 'PUT'), 'האתר נשמר ✓');
