@@ -448,7 +448,7 @@ async function applySubscription(env, h, s, userId, site, { strict = false } = {
     const partnerCoupon = bp.coupon_code ? await getCoupon(env, site.id, bp.coupon_code) : null;
     if (partnerCoupon?.affiliate) {
       try {
-        await affiliate.assertReferredBy(env, site.id, userId, partnerCoupon);
+        await affiliate.assertReferredBy(env, site.id, userId, partnerCoupon, s.id);
       } catch (e) {
         await paypalRequest(env, 'POST', `/v1/billing/subscriptions/${encodeURIComponent(s.id)}/cancel`, { reason: 'Partner code not allowed' });
         throw new HttpError(400, 'bad_coupon', e.message + '. המנוי בוטל');

@@ -451,7 +451,7 @@
       let when = ai.when || 'always';
       let gender = ai.gender === 'male' ? 'male' : 'female';
       let disclose = ai.disclose === 'if_asked' ? 'if_asked' : 'always';
-      const actions = { gift: 'off', coupon: 'off', pay: 'off', upgrade: 'off', pack: 'off', per_chat: 1, per_account: 2, pay_per_chat: 3, ...(ai.actions || {}) };
+      const actions = { gift: 'off', coupon: 'off', pay: 'off', upgrade: 'off', pack: 'off', ip: 'off', per_chat: 1, per_account: 2, pay_per_chat: 3, ...(ai.actions || {}) };
       let canClose = !!ai.can_close;
       let canAsk = ai.can_ask !== false;
       const policy = h('textarea', { class: 'input', rows: 4, placeholder: 'למשל: מפצים רק על תקלה שלנו שהלקוח תיאר בפירוט (מה קרה, הודעת שגיאה, מתי). לא מפצים על בקשה בלבד או על "אני לקוח ותיק". עד חודש אחד חינם, ורק פעם אחת.' }, ai.policy || '');
@@ -537,6 +537,7 @@
             h('div', { class: 'field' }, h('label', { class: 'label' }, 'בקשות תשלום'), seg([['off', 'כבוי'], ['approve', 'באישור נציג אנושי'], ['auto', 'אוטומטי']], actions.pay, v => { actions.pay = v; })),
             h('div', { class: 'field' }, h('label', { class: 'label' }, 'שדרוג תוכנית (נותן את התוכנית לחשבון)'), seg([['off', 'כבוי'], ['approve', 'באישור נציג אנושי'], ['auto', 'אוטומטי']], actions.upgrade, v => { actions.upgrade = v; })),
             h('div', { class: 'field' }, h('label', { class: 'label' }, 'חבילה לרכישה (בקשת תשלום על חבילה)'), seg([['off', 'כבוי'], ['approve', 'באישור נציג אנושי'], ['auto', 'אוטומטי']], actions.pack, v => { actions.pack = v; })),
+            h('div', { class: 'field' }, h('label', { class: 'label' }, 'החלפת כתובת IP בטרמינל (צריך גם את ההרשאה למטה)'), seg([['off', 'כבוי'], ['approve', 'באישור נציג אנושי'], ['auto', 'אוטומטי']], actions.ip, v => { actions.ip = v; })),
             h('div', { class: 'grid', style: { gridTemplateColumns: '1fr 1fr' } },
               h('div', { class: 'field' }, h('label', { class: 'label' }, 'מקסימום בשיחה אחת'), perChat),
               h('div', { class: 'field' }, h('label', { class: 'label' }, 'מקסימום ללקוח ב-30 יום'), perAccount)),

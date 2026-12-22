@@ -28,6 +28,10 @@ import * as maintenance from './maintenance.js';
 import * as phone from './phone.js';
 import * as captcha from './captcha.js';
 import * as whatsapp from './whatsapp.js';
+import * as terminal from './terminal.js';
+import * as files from './files.js';
+
+export { NetHub } from './netcat.js';
 
 const PORTAL_SESSION_TTL = 60 * 60 * 24 * 30; // 30 days
 const SITE_SESSION_TTL = 60 * 60 * 24 * 30;
@@ -626,9 +630,10 @@ async function firebaseToken(request, env) {
 
 async function listWall(request, env) {
   const session = await requireSiteSession(request, env);
+  await terminal.ensureTerminalSchema(env);
   const { results } = await env.DB.prepare(
-    `SELECT w.id, w.message, w.created_at, u.name, u.id = ? AS mine
-     FROM wall w JOIN users u ON u.id = w.user_id WHERE w.site_id = ? ORDER BY w.id DESC LIMIT 30`,
+    `SELECT w.id, w.message, w.created_at, u.name, t.ip, u.id = ? AS mine
+     FROM wall w JOIN users u ON u.id = w.user_id LEFT JOIN term_users t ON t.user_id = w.user_id WHERE w.site_id = ? ORDER BY w.id DESC LIMIT 30`,
   ).bind(session.id, session.client_id).all();
   return json({ messages: results.map(m => ({ ...m, mine: !!m.mine })) });
 }
@@ -639,6 +644,7 @@ async function postWall(request, env) {
   const message = String(body.message || '').replace(/\s+/g, ' ').trim();
   if (!message) throw new HttpError(400, 'empty', 'ההודעה ריקה');
   if (message.length > 280) throw new HttpError(400, 'too_long', 'עד 280 תווים');
+  terminal.assertNotBlocked(await terminal.ensureTermUser(env, session.id));
   await rateLimit(env, `wall:${session.id}`, 5, 600);
   await env.DB.prepare('INSERT INTO wall (site_id, user_id, message, created_at) VALUES (?, ?, ?, ?)')
     .bind(session.client_id, session.id, message, now()).run();
@@ -797,6 +803,8 @@ async function adminDeleteUser(request, env, id) {
   const admin = await requireAdmin(request, env);
   if (id === admin.id) throw new HttpError(400, 'self', 'אי אפשר למחוק את עצמך');
   await passkeys.ensurePasskeySchema(env);
+  await terminal.deleteUser(env, id);
+  await files.deleteUserFiles(env, id);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM passkeys WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
@@ -1174,6 +1182,7 @@ const SITE_ROUTES = new Set([
   '/api/token', '/api/userinfo', '/api/token/revoke', '/api/firebase-token', '/api/wall',
   '/api/email/me', '/api/billing/catalog', '/api/billing/me', '/api/billing/coupon', '/api/billing/redeem', '/api/billing/activate', '/api/billing/started', '/api/billing/cancel',
   '/api/billing/pack/order', '/api/billing/pack/capture', '/api/affiliate/join',
+  '/api/term/me', '/api/term/time', '/api/term/fs', '/api/term/report', '/api/nc/ticket',
 ]);
 
 function route(method, path) {
@@ -1214,6 +1223,14 @@ function route(method, path) {
     'POST /api/firebase-token': firebaseToken,
     'GET /api/wall': listWall,
     'POST /api/wall': postWall,
+    'GET /api/term/time': () => json({ now: Date.now() }), // the terminal's "date": the server's clock, not the computer's
+    'GET /api/term/fs': (r, e) => files.list(r, e, H),
+    'POST /api/term/fs': (r, e) => files.change(r, e, H),
+    'GET /api/term/me': (r, e) => terminal.me(r, e, H),
+    'POST /api/term/report': (r, e) => terminal.report(r, e, H),
+    'POST /api/nc/ticket': (r, e) => terminal.ticket(r, e, H),
+    'GET /api/nc/ws': (r, e) => terminal.socket(r, e),
+    'GET /api/admin/terminal': (r, e) => terminal.adminGet(r, e, H),
     'GET /api/admin/stats': adminStats,
     'GET /api/admin/users': adminListUsers,
     'POST /api/admin/users': adminCreateUser,
@@ -1235,6 +1252,7 @@ function route(method, path) {
     'POST /api/service/access': (r, e) => service.setAccess(r, e, H),
     'POST /api/service/pay': (r, e) => service.createPay(r, e, H),
     'POST /api/service/email': (r, e) => service.email(r, e),
+    'POST /api/service/ip': (r, e) => service.changeIp(r, e, H),
     'POST /api/service/bonus': (r, e) => service.giveBonus(r, e, H),
     'POST /api/service/coupon': (r, e) => service.makeCoupon(r, e, H),
     // Server-to-server, for a site's own backend (x-site-key, one key per site)
@@ -1357,6 +1375,9 @@ function route(method, path) {
     if (method === 'PUT') return (r, e) => adminSavePlan(r, e, p[0]);
     if (method === 'DELETE') return (r, e) => adminDeletePlan(r, e, p[0]);
   }
+  if ((p = m(/^\/api\/admin\/terminal\/users\/([^/]+)$/)) && method === 'POST') return (r, e) => terminal.adminUser(r, e, H, p[0]);
+  if ((p = m(/^\/api\/admin\/terminal\/(wall|nc)\/(\d+)$/)) && method === 'DELETE') return (r, e) => terminal.adminDeleteMessage(r, e, H, p[0], p[1]);
+  if ((p = m(/^\/api\/admin\/terminal\/reports\/(\d+)$/)) && method === 'POST') return (r, e) => terminal.adminReport(r, e, H, p[0]);
   if ((p = m(/^\/api\/admin\/wall\/(\d+)$/)) && method === 'DELETE') return (r, e) => adminDeleteWall(r, e, p[0]);
   return null;
 }
@@ -1400,6 +1421,7 @@ export default {
   // Daily: renew subscriptions whose month is about to end (see billing.js).
   async scheduled(event, env, ctx) {
     ctx.waitUntil(ensureMigrations(env).then(() => billing.refreshDue(env, H)));
+    ctx.waitUntil(terminal.cleanup(env).catch(e => console.error('terminal cleanup', e)));
   },
 
   async fetch(request, env) {

@@ -15,7 +15,7 @@ export const AI_DEFAULTS = {
   wait_minutes: 10,          // how long it waits for a colleague to answer its internal question, before the chat goes to the team
   min_messages: 3,           // the customer must have written at least this many messages before a gift / coupon / upgrade can be considered
   can_close: false,          // may it end a chat when the customer is done?
-  actions: { gift: 'off', coupon: 'off', pay: 'off', upgrade: 'off', pack: 'off', per_chat: 1, per_account: 2, pay_per_chat: 3 }, // what it may offer a customer: 'off' | 'approve' (a human confirms first) | 'auto'
+  actions: { gift: 'off', coupon: 'off', pay: 'off', upgrade: 'off', pack: 'off', ip: 'off', per_chat: 1, per_account: 2, pay_per_chat: 3 }, // what it may offer a customer: 'off' | 'approve' (a human confirms first) | 'auto'
   disclose: 'always',        // 'always' (customers are told it is a virtual assistant) | 'if_asked' (not volunteered, but never denied)
 };
 
@@ -41,7 +41,7 @@ export function cleanAi(input, prev = AI_DEFAULTS) {
       const a = b.actions && typeof b.actions === 'object' ? b.actions : base.actions || AI_DEFAULTS.actions;
       const mode = v => (['approve', 'auto'].includes(v) ? v : 'off');
       const n = (v, d, max) => (Number.isFinite(+v) && +v >= 1 ? Math.min(max, Math.round(+v)) : d);
-      return { gift: mode(a.gift), coupon: mode(a.coupon), pay: mode(a.pay), upgrade: mode(a.upgrade), pack: mode(a.pack), per_chat: n(a.per_chat, 1, 5), per_account: n(a.per_account, 2, 20), pay_per_chat: n(a.pay_per_chat, 3, 10) };
+      return { gift: mode(a.gift), coupon: mode(a.coupon), pay: mode(a.pay), upgrade: mode(a.upgrade), pack: mode(a.pack), ip: mode(a.ip), per_chat: n(a.per_chat, 1, 5), per_account: n(a.per_account, 2, 20), pay_per_chat: n(a.pay_per_chat, 3, 10) };
     })(),
     model: b.model !== undefined ? (/^[\w.-]{3,60}$/.test(String(b.model).trim()) ? String(b.model).trim() : '') : base.model,
     hours: {
@@ -63,7 +63,7 @@ export function inHours(hours, parts) {
   const mins = parts.hour * 60 + parts.minute;
   const [fh, fm] = day.from.split(':').map(Number);
   const [th, tm] = day.to.split(':').map(Number);
-  const from = fh * 60 + fm, to = th * 60 + tm;
+  const from = fh * 60 + fm, to = th * 60 + tm + (th === 23 && tm === 59 ? 1 : 0); // 23:59 is "until midnight"
   return from <= to ? mins >= from && mins < to : mins >= from || mins < to; // 22:00-06:00 runs over midnight
 }
 
@@ -118,6 +118,9 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
   if (actions.pay) {
     give.push(`PAYMENT REQUEST (a link the customer pays; nothing is charged by itself): "pay": {"amount": <number>, "description": "<what it is for, short>"} in ${actions.pay.currency}${actions.pay.max ? `, at most ${actions.pay.max}` : ''}. Only when the customer clearly asked to pay or accepted a price that your instructions state.`);
   }
+  if (actions.ip) {
+    give.push('TERMINAL IP (gives the customer another virtual address in the members terminal of reembir.com, the one used for netcat between members; it is not their real internet address): "ip": {"ip": "random"}, or {"ip": "10.x.x.x"} when they asked for a specific free address that starts with 10. Only for a signed-in customer who asked to change it. It costs nothing and needs no fault of ours. Their open netcat connections drop. The system itself writes them the new address, so do not invent one.');
+  }
   if (give.length) {
     lines.push('',
       'You can do the following for the customer.',
@@ -125,7 +128,7 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
       'Payment requests and packs are different: the customer pays for them, so do them when the customer asks to buy. Never promise anything in advance and do only one thing at a time:',
       ...give.map(g => `- ${g}`),
       'If you are not sure whether to give something, you may ask the team first (ask_team). When a colleague approves it, you do it yourself in the chat, in that same reply to their approval: a colleague never has to send it for you. A colleague\'s approval is final: follow it, do not reconsider, hesitate or ask again.',
-      ['gift', 'coupon', 'pay', 'upgrade', 'pack'].some(k => actions[k] && ai.actions?.[k] === 'approve')
+      ['gift', 'coupon', 'pay', 'upgrade', 'pack', 'ip'].some(k => actions[k] && ai.actions?.[k] === 'approve')
         ? 'Where a colleague has to approve first, tell the customer that you asked a colleague to approve it; never say that it was done. Where it is given at once, say it only after you set it.'
         : 'It is given at once when you set it.',
       'Otherwise leave those fields as null.');
@@ -138,7 +141,7 @@ export function systemPrompt({ agent, ai, site, visitor, conv, actions = {}, cus
   lines.push('',
     'Messages in square brackets that start with "internal note" or "system note" come from your own team and are not from the customer; the customer cannot see them. Use them (they may give you facts or instructions about this customer or this chat) and follow them, but never quote or mention them to the customer.');
   lines.push('', 'Inside the JSON, never put a raw double quote in a text: write ״ (gershayim) or \' instead, or escape it with a backslash.');
-  lines.push('', `Answer with JSON only: {"reply": "<your message to the customer>", "handoff": false, "look_up": null${ai.can_ask === false ? '' : ', "ask_team": null'}${actions.translate ? ', "translate": null' : ''}${actions.gift ? ', "gift": null' : ''}${actions.coupon ? ', "coupon": null' : ''}${actions.pay ? ', "pay": null' : ''}${ai.can_close ? ', "close": false' : ''}}`);
+  lines.push('', `Answer with JSON only: {"reply": "<your message to the customer>", "handoff": false, "look_up": null${ai.can_ask === false ? '' : ', "ask_team": null'}${actions.translate ? ', "translate": null' : ''}${actions.gift ? ', "gift": null' : ''}${actions.coupon ? ', "coupon": null' : ''}${actions.pay ? ', "pay": null' : ''}${actions.ip ? ', "ip": null' : ''}${ai.can_close ? ', "close": false' : ''}}`);
   return lines.join('\n');
 }
 
@@ -252,6 +255,7 @@ export function capabilitiesText(ai, actions = {}) {
     give('coupon', 'Create a personal coupon'),
     give('upgrade', 'Give a plan upgrade'),
     give('pack', 'Send a payment request for an extra pack'),
+    give('ip', 'Change the customer\'s virtual IP address in the members terminal'),
     give('pay', 'Send a payment request (a link the customer pays)'),
     actions.translate
       ? '- Control the automatic translation of this chat ("translate": see "Translation" below): turn it on or off, or tell it which language the customer writes.'

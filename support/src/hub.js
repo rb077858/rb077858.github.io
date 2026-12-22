@@ -99,18 +99,27 @@ export const DEFAULT_SETTINGS = {
 //   gift       give a customer's reem.bi account a gift on a site (e.g. minutes), free
 //   coupon     make a personal one-use coupon for the customer (discount, free months, a gifted plan)
 //   pack       send a pack to buy (a payment request; the pack is added once it's paid)
+//   ip         give the customer another address in the members terminal (reembir.com, netcat)
 //   translate  control the AI translation of a chat (turn it on/off, pick the languages)
 // Each one: { on, scope: 'any' (every chat) | 'mine' (chats assigned to the agent), until: ms | null },
 // and for the account actions, sites: [site ids] (empty = all) and limits of their own.
 // Admins can also grant any of them for a single chat — that grant ends when the chat closes.
 // ---------------------------------------------------------------------------
 
-export const PERMS = ['pay', 'upgrade', 'gift', 'coupon', 'pack', 'translate'];
+export const PERMS = ['pay', 'upgrade', 'gift', 'coupon', 'pack', 'ip', 'translate'];
 const PERM_NAMES = {
-  pay: 'בקשות תשלום', upgrade: 'שדרוג תוכניות', gift: 'מתנות ללקוח', coupon: 'קופונים אישיים', pack: 'שליחת חבילות', translate: 'שליטה בתרגום',
+  pay: 'בקשות תשלום', upgrade: 'שדרוג תוכניות', gift: 'מתנות ללקוח', coupon: 'קופונים אישיים', pack: 'שליחת חבילות', ip: 'החלפת כתובת IP בטרמינל', translate: 'שליטה בתרגום',
 };
 const SITE_PERMS = ['upgrade', 'gift', 'coupon', 'pack'];
 const COUPON_TYPES = ['percent', 'amount', 'trial', 'gift'];
+/** An address of the members terminal (10.x.x.x), or '' for a random one. */
+const cleanIp = v => {
+  const s = String(v || '').trim();
+  if (!s || s === 'random') return '';
+  const m = s.match(/^10\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m || m.slice(1).some(x => Number(x) > 255) || !Number(m[3]) || Number(m[3]) === 255) throw new HttpError(400, 'bad_ip', 'כתובת לא תקינה. צריך כתובת שמתחילה ב-10, למשל 10.13.37.1');
+  return m[0];
+};
 const strList = (v, max = 50) => (Array.isArray(v) ? v : []).map(x => String(x).slice(0, 60)).filter(Boolean).slice(0, max);
 const posNum = (v, max) => (Number(v) > 0 ? Math.min(max, Number(v)) : null);
 
@@ -595,7 +604,7 @@ export class ChatHub extends DurableObject {
     const mins = p.hour * 60 + p.minute;
     const [fh, fm] = day.from.split(':').map(Number);
     const [th, tm] = day.to.split(':').map(Number);
-    return mins >= fh * 60 + fm && mins < th * 60 + tm;
+    return mins >= fh * 60 + fm && mins < th * 60 + tm + (th === 23 && tm === 59 ? 1 : 0); // 23:59 is "until midnight"
   }
 
   isAvailable() {
@@ -1685,6 +1694,7 @@ export class ChatHub extends DurableObject {
       if (action === 'gift') return this.sendGift(request, me, conv);
       if (action === 'coupon') return this.sendCoupon(request, me, conv);
       if (action === 'pack') return this.sendPack(request, me, conv);
+      if (action === 'ip') return this.changeIp(request, me, conv);
       if (action === 'translate') return this.setTranslation(request, me, conv);
 
       if (action === 'grants') {
@@ -1923,7 +1933,7 @@ export class ChatHub extends DurableObject {
       const system = systemPrompt({ agent: { ...a, lang: cleanLang(b.lang) || a.lang }, ai, site: this.settings.site_name, visitor: { name: 'לקוח בדיקה' }, conv: {}, actions: await this.aiActionOptions(a, ai, probe) });
       try {
         const r = await converse(cfg, system, [{ role: 'user', text }]);
-        return json({ reply: r.reply, handoff: r.handoff, pay: r.pay, gift: r.gift, coupon: r.coupon, close: r.close });
+        return json({ reply: r.reply, handoff: r.handoff, pay: r.pay, gift: r.gift, coupon: r.coupon, ip: r.ip, close: r.close });
       } catch (e) {
         throw new HttpError(502, 'gemini_failed', `Gemini לא הגיב כמו שצריך: ${String(e.message || e).slice(0, 200)}`);
       }
@@ -2292,6 +2302,20 @@ export class ChatHub extends DurableObject {
     return json({ result, message: this.msgOut(msg) });
   }
 
+  /** Another address for the customer in the members terminal of reembir.com: random, or the one they asked for. */
+  async changeIp(request, me, conv) {
+    const b = await readJson(request);
+    this.requirePerm(me, 'ip', conv);
+    if (conv.status !== 'open') throw new HttpError(400, 'closed', 'השיחה סגורה');
+    const { result } = await this.sso('POST', 'ip', { user_id: this.accountFor(conv, b), ip: cleanIp(b.ip), by: me.name });
+    this._acct?.delete(this.accountFor(conv, b)); // what the AI agent remembers about the account is not true any more
+    const msg = await this.sayToCustomer(conv, me, conv.lang === 'en'
+      ? `🌐 Your terminal IP was changed. The new address: ${result.ip}`
+      : `🌐 כתובת ה-IP שלך בטרמינל הוחלפה. הכתובת החדשה: ${result.ip}`);
+    this.addEvent(conv, 'note', `${me.name} החליף/ה את כתובת ה-IP של ${result.user_email} בטרמינל: ${result.old_ip} ← ${result.ip}`);
+    return json({ result, message: this.msgOut(msg) });
+  }
+
   async sendCoupon(request, me, conv) {
     const b = await readJson(request);
     const perm = this.requirePerm(me, 'coupon', conv);
@@ -2476,14 +2500,14 @@ export class ChatHub extends DurableObject {
       }
       // A gift or a coupon it offers: given (or put in front of a human) before it speaks, so that it never says "done" about something that wasn't.
       let failure = '';
-      for (const kind of ['gift', 'coupon', 'pay', 'upgrade', 'pack']) {
+      for (const kind of ['gift', 'coupon', 'pay', 'upgrade', 'pack', 'ip']) {
         if (!out[kind] || !actions[kind]) continue;
         try { await this.aiHandleAction(fresh, agent, ai, kind, out[kind], visitor, null, approver); } catch (e) { failure = e?.message || String(e); }
       }
       if (failure) {
         try {
           const again = await converse(cfg, system, [...turns, { role: 'model', text: out.reply || '…' }, { role: 'user', text: `[system note, not from the customer: it could not be done: ${failure}. Do not say that it happened. If the reason is that details are missing, ask the customer for exactly those details. Otherwise tell the customer politely that you cannot do it, without discussing internal rules or a review, and help with their actual problem.]` }]);
-          if (again.reply) out = { ...again, gift: null, coupon: null, pay: null, upgrade: null, pack: null };
+          if (again.reply) out = { ...again, gift: null, coupon: null, pay: null, upgrade: null, pack: null, ip: null };
         } catch (e) { console.error('ai agent second reply', e?.message || e); }
       }
 
@@ -2492,7 +2516,7 @@ export class ChatHub extends DurableObject {
       if (repeated) {
         try {
           const again = await converse(cfg, system, [...turns, { role: 'model', text: out.reply }, { role: 'user', text: `[system note, not from the customer: you already asked this earlier in the chat: "${repeated}". Do not ask it again, not even in other words. Use what the customer already told you and answer what you can. If something is still missing, ask for only that one thing, a different one. If you have nothing new to ask, do not ask.]` }]);
-          if (again.reply) out = { ...again, gift: out.gift, coupon: out.coupon, pay: out.pay, upgrade: out.upgrade, pack: out.pack, translate: out.translate };
+          if (again.reply) out = { ...again, gift: out.gift, coupon: out.coupon, pay: out.pay, upgrade: out.upgrade, pack: out.pack, ip: out.ip, translate: out.translate };
         } catch (e) { console.error('ai agent repeated question', e?.message || e); }
       }
 
@@ -2702,7 +2726,7 @@ export class ChatHub extends DurableObject {
       }
       if (!out) { log.push({ who: 'note', text: 'הנציג לא הצליח לענות: בשיחה אמיתית השיחה הייתה עוברת לצוות' }); flags.handoff = true; break; }
       let failure = '';
-      for (const kind of ['gift', 'coupon', 'pay', 'upgrade', 'pack']) {
+      for (const kind of ['gift', 'coupon', 'pay', 'upgrade', 'pack', 'ip']) {
         if (!out[kind] || !actions[kind]) continue;
         try {
           const r = await this.aiHandleAction(conv, agent, ai, kind, out[kind], visitor, { said, transcript: plain() });
@@ -2717,7 +2741,7 @@ export class ChatHub extends DurableObject {
       if (failure) {
         try {
           const again = await converse(cfg, system, [...turns, { role: 'model', text: out.reply || '…' }, { role: 'user', text: `[system note, not from the customer: it could not be done: ${failure}. Do not say that it happened. If the reason is that details are missing, ask the customer for exactly those details. Otherwise tell the customer politely that you cannot do it, without discussing internal rules or a review, and help with their actual problem.]` }]);
-          if (again.reply) out = { ...again, gift: null, coupon: null, pay: null, upgrade: null, pack: null };
+          if (again.reply) out = { ...again, gift: null, coupon: null, pay: null, upgrade: null, pack: null, ip: null };
         } catch (e) { console.error('ai demo second reply', e?.message || e); }
       }
       const raw = cleanText(out.reply, 3000);
@@ -3015,6 +3039,7 @@ export class ChatHub extends DurableObject {
           lines.push(`- Payment ${date(p.ts)}: ${p.type.replace('PAYMENT.SALE.', '').replace('BILLING.SUBSCRIPTION.', '').toLowerCase()}${p.amount ? ` ${p.amount} ${p.currency || ''}` : ''}.`);
         }
         const bonus = u.bonus && Object.keys(u.bonus).length ? JSON.stringify(u.bonus) : '';
+        if (u.terminal_ip) lines.push(`- Members terminal on reembir.com: their (virtual) IP address there is ${u.terminal_ip}.`);
         if (bonus) lines.push(`- Gifts / extras on the account so far: ${bonus}`);
       }
     }
@@ -3072,6 +3097,7 @@ export class ChatHub extends DurableObject {
     const out = {};
     const modes = ai.actions || {};
     if (this.aiConfig() && this.permFor(agent, 'translate', conv)) out.translate = true;
+    if (this.env.SSO_SERVICE_KEY && modes.ip && modes.ip !== 'off' && this.permFor(agent, 'ip', conv)) out.ip = true;
     const wanted = ['gift', 'coupon', 'pay', 'upgrade', 'pack'].filter(k => modes[k] && modes[k] !== 'off' && this.permFor(agent, k, conv));
     if (!wanted.length || !this.env.SSO_SERVICE_KEY) return out;
     let cat;
@@ -3142,13 +3168,16 @@ export class ChatHub extends DurableObject {
       if (!Number.isFinite(amount) || amount <= 0) throw new HttpError(400, 'bad_amount', 'סכום לא תקין');
       if (perm.max_amount && amount > perm.max_amount) throw new HttpError(403, 'over_limit', `מותר לבקש עד ${perm.max_amount} בכל בקשה`);
       if (!visitor.account_id && !visitor.email) throw new HttpError(400, 'no_email', 'אין מייל או חשבון של הלקוח, צריך לבקש ממנו מייל קודם');
+    } else if (kind === 'ip') {
+      if (!visitor.account_id) throw new HttpError(400, 'no_account', 'הלקוח לא מחובר לחשבון, אז אין לו כתובת בטרמינל');
+      cleanIp(payload.ip);
     } else this.couponChecks(perm, payload);
     const key = visitor.account_id || `v:${visitor.id}`;
     const used = demo ? () => 0 : // a practice run counts nothing in the real tables
        (where, ...args) => this.one(`SELECT COUNT(*) AS n FROM ai_actions WHERE kind = ? AND status IN ('pending', 'approving', 'done') AND ${where}`, kind, ...args).n;
     const payLike = kind === 'pay' || kind === 'pack';
-    if (used('conv_id = ?', conv.id) >= (payLike ? ai.actions.pay_per_chat || 3 : ai.actions.per_chat || 1)) throw new HttpError(429, 'limit', payLike ? 'כבר נשלחו מספיק בקשות תשלום בשיחה הזו' : 'כבר הוצעה לו הטבה בשיחה הזו');
-    if (!payLike && used('account_key = ? AND created_at > ?', key, Date.now() - 30 * DAY) >= (ai.actions.per_account || 2)) throw new HttpError(429, 'limit', 'הלקוח כבר קיבל את המקסימום של הטבות בחודש האחרון');
+    if (used('conv_id = ?', conv.id) >= (payLike ? ai.actions.pay_per_chat || 3 : ai.actions.per_chat || 1)) throw new HttpError(429, 'limit', payLike ? 'כבר נשלחו מספיק בקשות תשלום בשיחה הזו' : kind === 'ip' ? 'הכתובת כבר הוחלפה בשיחה הזו' : 'כבר הוצעה לו הטבה בשיחה הזו');
+    if (!payLike && used('account_key = ? AND created_at > ?', key, Date.now() - 30 * DAY) >= (ai.actions.per_account || 2)) throw new HttpError(429, 'limit', kind === 'ip' ? 'הכתובת כבר הוחלפה מספיק פעמים בחודש האחרון' : 'הלקוח כבר קיבל את המקסימום של הטבות בחודש האחרון');
 
     // Something free needs a documented reason, enough said by the customer, and the nod of an independent reviewer.
     // A colleague who approved it (the agent asked the team first) is that nod: the agent then does it itself, with its own permission's limits.
@@ -3165,6 +3194,7 @@ export class ChatHub extends DurableObject {
       ? { site_id: cleanLine(payload.site_id, 40), plan_id: cleanLine(payload.plan_id, 80), days: Number(payload.days) || 0 }
       : kind === 'pack'
         ? { pack_id: cleanLine(payload.pack_id, 80) }
+        : kind === 'ip' ? { ip: cleanIp(payload.ip) }
         : kind === 'pay'
       ? { amount: Number(payload.amount), description: cleanLine(payload.description, 200), currency: this.settings.payments.currency }
       : kind === 'gift'
@@ -3220,6 +3250,7 @@ export class ChatHub extends DurableObject {
   actionSummary(kind, p) {
     if (kind === 'upgrade') return `שדרוג חשבון: ${p.plan_id} באתר ${p.site_id}${p.days ? ` ל-${p.days} ימים` : ''}`;
     if (kind === 'pack') return `חבילה לרכישה: ${p.pack_id}`;
+    if (kind === 'ip') return `החלפת כתובת ה-IP בטרמינל${p.ip ? ` ל-${p.ip}` : ' לכתובת אקראית'}`;
     if (kind === 'pay') return `בקשת תשלום: ${p.amount} ${p.currency}${p.description ? ` — ${p.description}` : ''}`;
     if (kind === 'gift') return `מתנה: ${Object.entries(p.features).map(([k, v]) => `${v} ${k}`).join(', ')} באתר ${p.site_id}${p.note ? ` (${p.note})` : ''}`;
     return `קופון אישי: ${p.type}${p.value ? ` ${p.value}` : ''}${p.months ? `, ${p.months} חודשים` : ''} באתר ${p.site_id}`;
@@ -3231,7 +3262,7 @@ export class ChatHub extends DurableObject {
     const asked = kind === 'pack' ? { ...payload, user_id: this.accountFor(conv, {}) } : payload;
     const request = new Request('http://internal/', { method: 'POST', body: JSON.stringify(asked) });
     const res = kind === 'gift' ? await this.sendGift(request, who, conv) : kind === 'pay' ? await this.sendPayRequest(request, who, conv)
-      : kind === 'pack' ? await this.sendPack(request, who, conv) : await this.sendCoupon(request, who, conv);
+      : kind === 'pack' ? await this.sendPack(request, who, conv) : kind === 'ip' ? await this.changeIp(request, who, conv) : await this.sendCoupon(request, who, conv);
     return res.json();
   }
 

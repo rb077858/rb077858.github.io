@@ -44,6 +44,7 @@ async function sso(req) {
       payments: [{ type: 'PAYMENT.SALE.COMPLETED', amount: 9, currency: 'ILS', ts: 1760000000 }], bonus: { timlul: { minutes: 30 } },
     }] });
   }
+  if (p === 'ip') return Response.json({ result: { user_email: 'dana@x.com', old_ip: '10.1.1.1', ip: body.ip || '10.2.2.2' } });
   if (p === 'bonus') return Response.json({ result: { user_email: 'dana@x.com', site_name: 'תמלול', label: `${body.features.minutes} דקות` } });
   if (p === 'coupon') return Response.json({ result: { code: 'CABCDEFG', label: '50% הנחה לחודש הראשון', site_name: 'תמלול', link: SITE + '/?coupon=CABCDEFG' } });
   if (p === 'access') return Response.json({ result: { user_email: 'dana@x.com', site_name: 'תמלול', plan_name: 'מקצועי', expires_at: null } });
@@ -119,6 +120,7 @@ before(async () => {
         if (/already asked this earlier/.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Thanks, I will look into it with what I have.', handoff: false }) }] } }] });
         if (/ask me the order number/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Sure. What is your order number?', handoff: false }) }] } }] });
         if (/stop translating/i.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Okay, I stopped the translation.', handoff: false, translate: { mode: 'off' } }) }] } }] });
+        if (/change my terminal/.test(last)) return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'Done, your address is being changed.', handoff: false, ip: { ip: 'random' } }) }] } }] });
         if (/gift/i.test(last)) {
           const gift = { site_id: 'timlul', features: { minutes: /big/.test(last) ? 500 : 20 }, note: 'compensation', why: /nowhy/.test(last) ? undefined : { type: 'fault', problem: 'The export failed twice with error 500', evidence: /bogus/.test(last) ? 'The customer says so' : 'Customer reports export error 500 at 10:05, twice, and sent a screenshot' } };
           return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ reply: 'I am arranging a gift for you.', handoff: false, gift }) }] } }] });
@@ -1514,4 +1516,34 @@ test('the installed app: a key, a subscription, and a push to the person who hol
   assert.equal((await call('/api/a/push/key', { cookie: agent })).data.count, 1, 'the dead one is dropped');
   await call('/api/a/push/unsubscribe', { cookie: agent, body: { endpoint: sub.endpoint } });
   assert.equal((await call('/api/a/push/key', { cookie: agent })).data.count, 0);
+});
+
+test('another terminal IP for the customer: a permission of human agents, and an action of AI agents', async () => {
+  const init = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/' } });
+  await call('/api/v/identify', { origin: SITE, auth: init.data.token, body: { token: 'tok-dana' } });
+  const convId = (await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text: 'please give me a new ip' } })).data.conversation.id;
+  await settle();
+  const change = (cookie, body) => call(`/api/a/conversations/${convId}/ip`, { cookie, body });
+  assert.equal((await change(agent, {})).status, 403, 'needs the permission');
+  assert.equal((await change(admin, { ip: '8.8.8.8' })).status, 400);
+  const ok = await change(admin, { ip: '10.13.37.1' });
+  assert.equal(ok.data.result.ip, '10.13.37.1');
+  assert.equal(calls.filter(c => c.path === '/api/service/ip').at(-1).body.user_id, 'u1');
+  const seen = await call('/api/v/init', { origin: SITE, body: { token: init.data.token, url: SITE + '/' } });
+  assert.ok(seen.data.messages.some(m => /10\.13\.37\.1/.test(m.body)), 'the customer reads the new address');
+});
+
+test('an AI agent changes the terminal IP by itself when it may', async () => {
+  for (const a of (await call('/api/a/agents', { cookie: admin })).data.agents.filter(x => x.kind === 'ai' && !x.disabled)) await call(`/api/a/agents/${a.id}`, { method: 'PATCH', cookie: admin, body: { disabled: true } });
+  const r = await call('/api/a/agents', { cookie: admin, body: { kind: 'ai', name: 'נטע', lang: 'en', ai: { prompt: 'x', actions: { ip: 'auto' } }, perms: { ip: { on: true } } } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const init = await call('/api/v/init', { origin: SITE, body: { url: SITE + '/' } });
+  await call('/api/v/identify', { origin: SITE, auth: init.data.token, body: { token: 'tok-dana' } });
+  const n = calls.filter(c => c.path === '/api/service/ip').length;
+  await call('/api/v/messages', { origin: SITE, auth: init.data.token, body: { text: 'change my terminal address' } });
+  await settle();
+  assert.match(gemini.at(-1).system, /TERMINAL IP/);
+  const sent = calls.filter(c => c.path === '/api/service/ip');
+  assert.equal(sent.length, n + 1);
+  assert.deepEqual(sent.at(-1).body, { user_id: 'u1', ip: '', by: 'נטע' });
 });

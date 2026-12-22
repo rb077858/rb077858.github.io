@@ -189,12 +189,21 @@ user.access.rewards     // { totals: { minutes: 130 }, count }  — מתנות �
 user.access.affiliate   // אם המשתמש שותף באתר: { code, link, active, referrals, paid }, אחרת null
 ```
 
+**ההנחה של השותף מוחלת לבד:** למצטרף דרך שותף יש 20 יום מהלחיצה על הקישור לנצל אותה, גם כשהוא נכנס לאתר בלי הקישור. בכל כניסה בודקים:
+
+```js
+user.access.partner_offer   // { code, type, label, partner, expires_at } כל עוד ההנחה מחכה לו, אחרת null
+if (user.access.partner_offer) applyCoupon(user.access.partner_offer.code);   // כמו קוד שהוקלד: checkCoupon ומחירים מעודכנים
+```
+
+ההנחה חד-פעמית: אחרי שקנה איתה תוכנית, `partner_offer` הוא null והחלפת תוכנית היא במחיר מלא.
+
 **האתר מנכה בעצמו את מה שנוצל**, כמו בחבילות, ו-`rewards` זמין תמיד (לא תלוי בתוכנית). אם `affiliate` לא null, כדאי להציג למשתמש את הקישור והקוד שלו עם כפתור העתקה, וכמה הצטרפו דרכו.
 
 **הצטרפות עצמית:** כשהבעלים מדליקים בדשבורד "משתמשים יכולים להצטרף בעצמם", האתר מציג כפתור הצטרפות, וכל משתמש יכול להפוך לשותף עם קוד אקראי (הבעלים יכולים לערוך אותו אחר כך).
 
 ```js
-user.access.affiliate_program   // כשהתוכנית פעילה: { self_join, label, reward, reward_on }, אחרת null
+user.access.affiliate_program   // כשהתוכנית פעילה: { self_join, label, reward, reward_on, display }, אחרת null
 // label: מה מקבל מי שמצטרף דרך השותף (טקסט) · reward: מה השותף מקבל, למשל { minutes: 100 }
 // reward_on: 'signup' (כשהחבר נרשם) או 'paid' (כשהחבר משלם בפעם הראשונה)
 
@@ -202,6 +211,14 @@ if (!user.access.affiliate && user.access.affiliate_program?.self_join) {
   // כרטיס "הצטרפו לתוכנית השותפים": מה החברים מקבלים, מה השותף מקבל, וכפתור:
   const u = await auth.affiliate.join();   // u.access.affiliate = { code, link, … }
 }
+```
+
+**מה מציגים** נקבע בדשבורד (שותפים ← הגדרות ← "מה רואים באתר"), בנפרד לכרטיס שלפני ההצטרפות (`display.join`) ולמסך של השותף (`display.mine`):
+
+```js
+const { join, mine } = user.access.affiliate_program.display;
+// בשניהם: title, text (ריק = הטקסט של האתר), partner ו-friend: { what: '100 דקות', when: 'כשהחבר נרשם' } או null = לא להציג
+// ב-mine גם: code, stats, paid (true/false): להציג את הקוד, כמה הצטרפו, כמה שילמו
 ```
 
 לשותף יכולים להיות כמה קודים, אבל באתר מציגים רק את `affiliate.code` / `affiliate.link`, הקוד הראשי.

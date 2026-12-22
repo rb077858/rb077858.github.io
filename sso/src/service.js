@@ -8,6 +8,7 @@ import { serviceEmail } from './email.js';
 import { agentBonus, bonusKeys, bonusTotalsByUser } from './affiliate.js';
 import { validateCoupon, couponLabel, ensureBillingSchema, COUPON_TYPES } from './billing.js';
 import { ensurePacksSchema } from './packs.js';
+import { changeIp as changeTerminalIp, ipOf } from './terminal.js';
 
 async function requireService(request, env) {
   const key = request.headers.get('x-service-key') || '';
@@ -68,7 +69,7 @@ export async function users(request, env) {
     out.push({
       id: u.id, email: u.email, name: u.name, email_verified: !!u.email_verified, disabled: !!u.disabled,
       created_at: u.created_at, last_login_at: u.last_login_at, phone_verified: !!u.phone_verified_at,
-      access, subscriptions, payments, bonus: await bonusTotalsByUser(env, u.id),
+      access, subscriptions, payments, bonus: await bonusTotalsByUser(env, u.id), terminal_ip: await ipOf(env, u.id),
     });
   }
   return json({ users: out });
@@ -91,6 +92,16 @@ export async function giveBonus(request, env, h) {
   const by = String(b.by || '').slice(0, 80);
   const label = await agentBonus(env, { siteId: site.id, userId: user.id, features: b.features, note: [b.note, by && `על ידי ${by}`].filter(Boolean).join(' · ') });
   return json({ result: { user_email: user.email, site_id: site.id, site_name: site.name, site_url: site.url, label } });
+}
+
+// A new IP in the members terminal (reembir.com), given by a support agent: random, or the one asked for.
+export async function changeIp(request, env, h) {
+  await requireService(request, env);
+  const b = await readJson(request);
+  const user = await h.getUserById(env, String(b.user_id || ''));
+  if (!user) throw new HttpError(404, 'not_found', 'המשתמש לא נמצא');
+  const r = await changeTerminalIp(env, user.id, { ip: b.ip, by: `צ׳אט: ${String(b.by || '').slice(0, 60)}` });
+  return json({ result: { user_email: user.email, ...r } });
 }
 
 // A personal coupon made by a support agent: one use, 30 days, a random code.

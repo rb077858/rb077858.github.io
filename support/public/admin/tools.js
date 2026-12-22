@@ -13,6 +13,7 @@
     gift: ['gift', 'מתנות ללקוח', 'מתנה בחינם לחשבון של הלקוח באתר, למשל דקות. מופיעה בדשבורד בדף המשתמש'],
     coupon: ['tag', 'קופונים אישיים', 'קוד הנחה, חודשים חינם או תוכנית במתנה, לשימוש אחד, בתוקף 30 יום'],
     upgrade: ['rocket', 'שדרוג תוכניות', 'שדרוג אוטומטי אחרי תשלום, ושדרוג ידני של חשבון לקוח (כולל חיפוש משתמשים)'],
+    ip: ['globe', 'החלפת כתובת IP בטרמינל', 'כתובת חדשה ללקוח בטרמינל החברים שבאתר הראשי (ה-netcat)'],
     translate: ['translate', 'שליטה בתרגום', 'הפעלה וכיבוי של תרגום ה-AI בשיחה ובחירת השפות'],
   };
   const SITE_PERMS = ['pack', 'gift', 'coupon', 'upgrade'];
@@ -107,7 +108,7 @@
   // What an AI agent proposed (a gift, a coupon) and a human has to approve: a card in the chat, only the team sees it.
   function aiActionCard(m) {
     const p = m.meta || {};
-    const kindName = { gift: 'מתנה', coupon: 'קופון אישי', pay: 'בקשת תשלום', upgrade: 'שדרוג תוכנית', pack: 'חבילה' }[p.action_kind] || 'פעולה';
+    const kindName = { gift: 'מתנה', coupon: 'קופון אישי', pay: 'בקשת תשלום', upgrade: 'שדרוג תוכנית', pack: 'חבילה', ip: 'החלפת IP בטרמינל' }[p.action_kind] || 'פעולה';
     const st = p.status || 'pending';
     const label = { pending: ['ממתין לאישור', 'warn'], approved: ['אושר ונשלח', 'brand'], rejected: ['נדחה', 'danger'] }[st] || [st, ''];
     const decide = async decision => {
@@ -351,6 +352,7 @@
     ['gift', 'gift', 'מתנה', 'בחינם, לחשבון', () => giftModal()],
     ['coupon', 'tag', 'קופון אישי', 'הנחה או חודשים חינם', () => couponModal()],
     ['upgrade', 'rocket', 'שדרוג חשבון', 'תוכנית וימים', () => upgradeModal()],
+    ['ip', 'globe', 'כתובת IP בטרמינל', 'החלפה לכתובת חדשה', () => ipModal()],
   ];
   const hasActions = () => S.integrations.pay && ACTIONS.some(([k]) => can()[k]);
 
@@ -402,6 +404,36 @@
     const sel = h('select', { class: 'select' }, sites.map(x => h('option', { value: x.id, selected: x.id === c.site_id }, x.name)));
     sel.addEventListener('change', () => onchange && onchange(sel.value));
     return sel;
+  }
+
+  function ipModal() {
+    const c = data().conversation;
+    let user = null;
+    const ip = h('input', { class: 'input ltr', placeholder: '10.13.37.1', maxlength: 15 });
+    modal({
+      title: 'החלפת כתובת IP בטרמינל',
+      body: [
+        h('p', { class: 'muted', style: { marginBottom: '12px' } }, 'הכתובת הקבועה של הלקוח בטרמינל החברים שבאתר הראשי. חיבורי netcat פתוחים שלו יתנתקו, והוא יקבל בצ׳אט הודעה עם הכתובת החדשה.'),
+        accountField(u => { user = u; }),
+        field('כתובת חדשה', ip, 'ריק = כתובת אקראית. כתובת מסוימת חייבת להתחיל ב-10 ולהיות פנויה.'),
+      ],
+      foot: close => [
+        h('button', { class: 'btn', onclick: close }, 'ביטול'),
+        h('button', {
+          class: 'btn primary',
+          onclick: async e => {
+            if (!user) return toastError(new Error('בחרו את חשבון הלקוח'));
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            try {
+              const d = await api(`a/conversations/${c.id}/ip`, { method: 'POST', body: { user_id: user.id, ip: ip.value.trim() } });
+              close();
+              toast({ title: 'הכתובת הוחלפה ✓', text: `${d.result.old_ip} ← ${d.result.ip}` });
+            } catch (err) { toastError(err); btn.disabled = false; }
+          },
+        }, icon('globe'), 'החלפה'),
+      ],
+    });
   }
 
   async function giftModal() {

@@ -33,6 +33,7 @@
  *   ReemChat.identify({ name, email, phone })
  *   ReemChat.identify({ token })   the reem.bi sign-in token (auth.getToken()): agents see a verified account
  *   ReemChat.on('message' | 'open' | 'close' | 'ready', fn)
+ *   ReemChat.attach(fn)            show the chat in the page's own window (the terminal of reembir.com): see "attach" below
  *   ReemChat.theme({ brand: '#1a1814', radius: 2 })   change the look while the page runs
  */
 (function () {
@@ -445,7 +446,8 @@
       addMessage(ev.message);
       if (ev.message.sender_type === 'agent') {
         S.typing = null;
-        if (!S.open || document.hidden) { S.unread++; ding(); flashTitle(); }
+        if (S.attached && !document.hidden) markRead();
+        else if (!S.open || document.hidden) { S.unread++; ding(); flashTitle(); }
         else markRead();
         emit('message', ev.message);
       }
@@ -469,12 +471,13 @@
       // The agent reopened the chat: back to the live conversation (no "thanks for the rating" card),
       // even if the customer had already started a new one or closed the window.
       S.rated = false; S.rateValue = 0; S.confirm = false;
-      refresh().then(function () { connect(); setOpen(true); render(true); });
+      refresh().then(function () { connect(); if (!S.attached) setOpen(true); render(true); });
     } else if (ev.t === 'availability') {
       S.available = ev.available; S.agents = ev.agents || []; render();
     } else if (ev.t === 'settings') {
       S.settings = ev.settings; applyTheme(); render();
     } else if (ev.t === 'open') {
+      if (S.attached) { if (!S.conv || S.conv.status === 'closed') refresh(); return; }
       if (!S.conv || S.conv.status === 'closed') refresh().then(function () { setOpen(true); });
       else setOpen(true);
     } else if (ev.t === 'blocked') {
@@ -1066,6 +1069,7 @@
 
   /** Update only the typing slot — no redraw of the conversation. */
   function drawTyping() {
+    if (S.attached) changed();
     var slot = shadow && shadow.querySelector('.typing-slot');
     if (!slot) { render(); return; }
     while (slot.firstChild) slot.removeChild(slot.firstChild);
@@ -1170,6 +1174,7 @@
     if (el && bodyScroll.stick) el.scrollTop = el.scrollHeight;
   }
   function render(forceBottom) {
+    if (S.attached) changed();
     if (!root || !S.settings) return;
     S.lang = pickLang();
     applyTheme();
@@ -1233,6 +1238,7 @@
   }
 
   function teardown() {
+    if (S.attached) changed();
     if (host) host.remove();
     if (S.ws) try { S.ws.close(); } catch (e) { /* closed */ }
   }
@@ -1294,24 +1300,71 @@
     window.addEventListener('popstate', function () { setTimeout(send, 50); });
   }
 
-  function boot() {
-    mount();
+  function boot() { mount(); load(); }
+
+  function load() {
     api('init', {
       token: S.token, url: location.href, title: document.title, referrer: document.referrer, site: ATTR('site') || undefined,
       lang: navigator.language, tz: (Intl.DateTimeFormat().resolvedOptions() || {}).timeZone,
     }).then(function (d) {
-      if (d.blocked) { teardown(); return; }
+      if (d.blocked) { S.blocked = true; teardown(); return; }
       applyInit(d);
       var wantOpen = sstore(SS_OPEN) === '1' || /[?&]chat=open\b/.test(location.search);
       if (S.settings.track || (S.conv && S.conv.status === 'open')) connect();
       trackNavigation();
       render(true);
-      if (wantOpen) setOpen(true);
+      if (S.attached) { if (S.conv && S.conv.status === 'open') connect(); }
+      else if (wantOpen) setOpen(true);
       else if (!S.conv && !sstore('reemchat_teased') && S.available) {
         setTimeout(function () { if (!S.open) { S.teaser = true; sstore('reemchat_teased', '1'); render(); } }, 6000);
       }
       emit('ready');
-    }).catch(function (e) { console.warn('[reem chat]', e.message); });
+    }).catch(function (e) { S.bootError = e.message || 'offline'; changed(); console.warn('[reem chat]', e.message); });
+  }
+
+  // ---------------------------------------------------------------------------
+  // attach: the page shows the chat itself (the same conversation, connection and rules as the window), e.g. in a terminal.
+  //   var chat = ReemChat.attach(function (state) { … });   called at once and on every change
+  //   state: { status: 'loading' | 'blocked' | 'ready', available, conv: { id, status } | null, messages, typing: name | '', needs: ['phone'], topics, rating, error }
+  //   chat.send(text, { phone, topic }) → a promise · chat.end() · chat.rate(1-5) · chat.detach()
+  // While attached, new messages don't open the window or ring: the page shows them.
+  // ---------------------------------------------------------------------------
+  function attachedState() {
+    if (S.blocked) return { status: 'blocked' };
+    if (!S.settings || !S.visitor) return { status: S.bootError ? 'error' : 'loading', error: S.bootError || '' };
+    var p = S.settings.prechat, starting = !S.conv || S.conv.status !== 'open';
+    var need = function (k) { return !S.available && k === 'email' ? true : p.enabled && p[k] === 'required'; };
+    return {
+      status: 'ready', available: S.available, conv: S.conv, messages: S.messages, typing: S.typing ? S.typing.name || '…' : '',
+      needs: starting ? ['name', 'email', 'phone'].filter(function (k) { return need(k) && !String(S.form[k] || '').trim(); }) : [],
+      topics: starting ? S.settings.topics : [], rating: !!S.settings.rating && !S.rated && !(S.conv && S.conv.rating), error: S.toast || '',
+    };
+  }
+  var changing = false;
+  function changed() {
+    if (changing || !S.attached) return; // one call for everything that changed in this turn
+    changing = true;
+    Promise.resolve().then(function () { changing = false; if (S.attached) try { S.attached(attachedState()); } catch (e) { console.error('[reem chat]', e); } });
+  }
+  function attach(fn) {
+    if (S.open) setOpen(false);
+    S.attached = fn;
+    if (S.bootError) { S.bootError = ''; load(); }
+    if (S.conv && S.conv.status === 'open') { connect(); markRead(); }
+    changed();
+    return {
+      send: function (text, extra) {
+        var starting = !S.conv || S.conv.status !== 'open', info = null;
+        if (starting) {
+          ['name', 'email', 'phone'].forEach(function (k) { if (extra && extra[k]) S.form[k] = extra[k]; });
+          info = { name: S.form.name || '', email: S.form.email || '', phone: S.form.phone || '', topic: (extra && extra.topic) || '' };
+        }
+        sendMessage(text, info);
+      },
+      end: endChat,
+      rate: function (n) { rate(n, ''); },
+      detach: function () { if (S.attached === fn) S.attached = null; render(); },
+    };
   }
 
   // Public API
@@ -1339,6 +1392,7 @@
       var send = function () { api('profile', info).then(function () { ['name', 'email', 'phone'].forEach(function (k) { if (info[k] && S.visitor) S.visitor[k] = info[k]; }); render(); }).catch(function () { /* ignore */ }); };
       if (S.token) send(); else (S.listeners.ready = S.listeners.ready || []).push(send);
     },
+    attach: attach,
     on: function (ev, fn) { (S.listeners[ev] = S.listeners[ev] || []).push(fn); },
     // The look: ReemChat.theme({ preset: 'sharp', brand: '#1a1814', radius: 2 }). Returns the resolved theme.
     theme: function (opts) {

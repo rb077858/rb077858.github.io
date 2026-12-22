@@ -16,6 +16,10 @@
 // themselves from the site (auth.affiliate.join()) and get a random code; userinfo then carries
 // access.affiliate_program = { self_join, label, reward, reward_on } for the site's join card.
 //
+// The discount is the newcomer's for 20 days from the click, link or no link: userinfo carries
+// access.partner_offer = { code, type, label, partner, expires_at } and the site applies it on every visit. It is used once,
+// with any of the partner's codes: changing plans after that is at the full price.
+//
 // Every bonus given (bonus_grants) shows on the user's page in the dashboard, where the admin can
 // delete it or add one by hand.
 //
@@ -27,7 +31,8 @@ import { getPolicy as phonePolicy } from './phone.js';
 import { ensurePacksSchema } from './packs.js';
 
 const DAY = 86400;
-const CLAIM_DAYS = 30;
+// From the click on a partner's link: how long a newcomer has to register, and how long the discount is theirs to use.
+const CLAIM_DAYS = 20;
 const COOKIE = 'reem_ref';
 export const REFEREE_TYPES = ['none', 'bonus', 'percent', 'amount', 'trial', 'gift'];
 const loginBase = env => (env.PUBLIC_URL || 'https://login.reembir.com').replace(/\/+$/, '');
@@ -60,6 +65,10 @@ export async function ensureAffiliateSchema(env) {
   ]);
   for (const sql of [
     'ALTER TABLE affiliate_settings ADD COLUMN self_join INTEGER NOT NULL DEFAULT 0',
+    // Until when the partner's discount can be used (none on a row from before: 20 days from joining).
+    'ALTER TABLE referrals ADD COLUMN offer_until INTEGER',
+    // What the site shows about the program (see displayView).
+    "ALTER TABLE affiliate_settings ADD COLUMN display TEXT NOT NULL DEFAULT '{}'",
     "ALTER TABLE affiliates ADD COLUMN source TEXT NOT NULL DEFAULT 'admin'",
     "ALTER TABLE bonus_grants ADD COLUMN note TEXT NOT NULL DEFAULT ''",
     // Add-ons: an optional end date, and the id of a bulk grant (many users at once) so it can be undone as one.
@@ -88,11 +97,30 @@ const DEFAULTS = {
   referee_features: {}, referee_label: '', partner_features: {}, reward_on: 'signup', self_join: false,
 };
 
+// What users see on the site, chosen in the dashboard for each of the two screens: join (the card before joining) and
+// mine (the partner's own screen, with the link). friend / partner: what each side gets; when: and at what point;
+// code, stats, paid: only on the partner's screen; title and text: the admin's own words.
+const DISPLAY = {
+  join: { friend: true, partner: true, when: true, title: '', text: '' },
+  mine: { friend: true, partner: true, when: true, code: true, stats: true, paid: true, title: '', text: '' },
+};
+function cleanDisplay(v) {
+  const out = {};
+  for (const [screen, defaults] of Object.entries(DISPLAY)) {
+    const x = (v && typeof v === 'object' && v[screen]) || {};
+    out[screen] = {};
+    for (const [k, d] of Object.entries(defaults)) {
+      out[screen][k] = typeof d === 'boolean' ? (x[k] === undefined ? d : !!x[k]) : String(x[k] || '').replace(/\s+/g, ' ').trim().slice(0, k === 'title' ? 60 : 300);
+    }
+  }
+  return out;
+}
+
 async function getSettings(env, siteId) {
   const r = await env.DB.prepare('SELECT * FROM affiliate_settings WHERE site_id = ?').bind(siteId).first();
-  if (!r) return { site_id: siteId, ...DEFAULTS };
+  if (!r) return { site_id: siteId, ...DEFAULTS, display: cleanDisplay() };
   return {
-    ...r, enabled: !!r.enabled, self_join: !!r.self_join, referee_plan_ids: parseJsonField(r.referee_plan_ids, []),
+    ...r, enabled: !!r.enabled, self_join: !!r.self_join, display: cleanDisplay(parseJsonField(r.display, {})), referee_plan_ids: parseJsonField(r.referee_plan_ids, []),
     referee_features: parseJsonField(r.referee_features, {}), partner_features: parseJsonField(r.partner_features, {}),
   };
 }
@@ -121,6 +149,22 @@ function refereeLabel(s, partnerName, currency, planName) {
     return couponLabel({ type: s.referee_type, value: s.referee_value, months: s.referee_months }, currency, planName);
   }
   return partnerName ? `הגעת דרך ${partnerName}` : 'קוד שותף';
+}
+
+/** Ready to show, by the admin's choices: { join, mine }, each { title, text, friend: { what, when } | null, partner: … | null }; mine also { code, stats, paid } */
+async function displayView(env, s) {
+  const plan = s.referee_type === 'gift' && s.referee_plan_ids[0]
+    ? await env.DB.prepare('SELECT name FROM plans WHERE id = ?').bind(s.referee_plan_ids[0]).first() : null;
+  const friend = s.referee_type === 'none' ? '' : refereeLabel(s, null, 'ILS', plan?.name);
+  const partner = featuresLabel(s.partner_features);
+  const friendWhen = { bonus: 'מיד עם ההרשמה', gift: 'אחרי ההרשמה' }[s.referee_type] || 'כשנרשמים למנוי';
+  const partnerWhen = s.reward_on === 'paid' ? 'כשהחבר משלם בפעם הראשונה' : 'כשהחבר נרשם';
+  const screen = d => ({
+    ...d,
+    friend: d.friend && friend ? { what: friend, when: d.when ? friendWhen : '' } : null,
+    partner: d.partner && partner ? { what: partner, when: d.when ? partnerWhen : '' } : null,
+  });
+  return { join: screen(s.display.join), mine: screen(s.display.mine) };
 }
 
 function parseFeatures(v, what) {
@@ -183,15 +227,15 @@ async function rewardPartner(env, s, ref) {
  * Records that userId came through the partner code (once per user and site). Returns the referral
  * row, or null when it doesn't count (the partner themself, already referred, program off).
  */
-async function recordReferral(env, siteId, userId, code, source) {
+async function recordReferral(env, siteId, userId, code, source, clickedAt = now()) {
   await ensureAffiliateSchema(env);
   const a = await partnerByCode(env, code);
   if (!a || a.site_id !== siteId || !a.active || a.user_id === userId) return null;
   const s = await getSettings(env, siteId);
   if (!s.enabled) return null;
   const ins = await env.DB.prepare(
-    'INSERT OR IGNORE INTO referrals (site_id, user_id, partner_id, code, source, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-  ).bind(siteId, userId, a.user_id, a.code, source, now()).run();
+    'INSERT OR IGNORE INTO referrals (site_id, user_id, partner_id, code, source, created_at, offer_until) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).bind(siteId, userId, a.user_id, a.code, source, now(), clickedAt + CLAIM_DAYS * DAY).run();
   if (!ins.meta.changes) return null;
   const ref = { site_id: siteId, user_id: userId, partner_id: a.user_id };
   if (s.referee_type === 'bonus') await grant(env, siteId, userId, s.referee_features, 'referred', a.user_id);
@@ -202,20 +246,48 @@ async function recordReferral(env, siteId, userId, code, source) {
 /** First sign-in to a site: the partner link's cookie, if it's for this site. */
 export async function attributeFromCookie(request, env, userId, siteId) {
   const v = getCookie(request, COOKIE) || '';
-  const i = v.indexOf(':');
-  if (i < 1 || v.slice(0, i) !== siteId) return;
-  await recordReferral(env, siteId, userId, v.slice(i + 1), 'link');
+  const [site, code, at] = v.split(':');
+  if (!code || site !== siteId) return;
+  const clicked = at ? Math.min(now(), Number(at) || 0) : now(); // a cookie from before has no time
+  if (clicked < now() - CLAIM_DAYS * DAY) return;
+  await recordReferral(env, siteId, userId, code, 'link', clicked);
 }
 
 /**
  * A partner code works only for a user who came through that partner's link (billing.js calls this
  * for every partner code: check, redeem, and the subscription made with its discount).
  */
-export async function assertReferredBy(env, siteId, userId, c) {
+export async function assertReferredBy(env, siteId, userId, c, subId = '') {
   if (c.affiliate.user_id === userId) throw new HttpError(400, 'bad_coupon', 'זה הקוד שלך. שתפו אותו עם אחרים');
-  const ref = await env.DB.prepare('SELECT partner_id FROM referrals WHERE site_id = ? AND user_id = ?').bind(siteId, userId).first();
+  const ref = await env.DB.prepare('SELECT * FROM referrals WHERE site_id = ? AND user_id = ?').bind(siteId, userId).first();
   if (!ref) throw new HttpError(400, 'bad_coupon', 'קוד שותף עובד רק למשתמשים חדשים שנרשמו דרך הקישור של השותף');
   if (ref.partner_id !== c.affiliate.user_id) throw new HttpError(400, 'bad_coupon', 'כבר הצטרפת דרך שותף אחר, ורק הקוד שלו עובד בשבילך');
+  if (c.type === 'referral') return; // nothing to use: what it gives was given on joining
+  // A checkout that began in time may end a little later.
+  if (offerUntil(ref) + (subId ? 3600 : 0) < now()) throw new HttpError(400, 'bad_coupon', `ההנחה של השותף הייתה בתוקף ${CLAIM_DAYS} יום, והיא הסתיימה`);
+  if (await usedOffer(env, siteId, userId, subId)) throw new HttpError(400, 'bad_coupon', 'כבר השתמשת בהנחה של השותף. החלפת תוכנית היא במחיר מלא');
+}
+
+const offerUntil = ref => ref.offer_until || ref.created_at + CLAIM_DAYS * DAY;
+
+/** The partner's discount is used once, whichever of the partners' codes it was. */
+async function usedOffer(env, siteId, userId, exceptSub = '') {
+  return !!(await env.DB.prepare(
+    `SELECT 1 FROM coupon_redemptions r JOIN affiliate_codes c ON c.code = r.code AND c.site_id = r.site_id
+     WHERE r.site_id = ? AND r.user_id = ? AND COALESCE(r.sub_id, '-') != ?`,
+  ).bind(siteId, userId, exceptSub || '').first());
+}
+
+/** The discount waiting for this user, for the site to apply by itself. */
+async function partnerOffer(env, siteId, userId, s) {
+  if (!s.enabled || !isDiscount(s.referee_type)) return null;
+  const ref = await env.DB.prepare('SELECT * FROM referrals WHERE site_id = ? AND user_id = ?').bind(siteId, userId).first();
+  if (!ref || offerUntil(ref) < now()) return null;
+  await ensureBillingSchema(env);
+  const a = await partnerByCode(env, ref.code);
+  if (!a || !a.active || a.user_id !== ref.partner_id || (await usedOffer(env, siteId, userId))) return null;
+  const plan = s.referee_type === 'gift' ? await env.DB.prepare('SELECT name FROM plans WHERE id = ?').bind(s.referee_plan_ids[0] || '').first() : null;
+  return { code: a.code, type: s.referee_type, label: refereeLabel(s, null, 'ILS', plan?.name), partner: a.name || a.email.split('@')[0], expires_at: offerUntil(ref) };
 }
 
 /** The user paid on the site (a subscription or a pack): rewards the partner if that's the rule. */
@@ -542,10 +614,12 @@ export async function rewardsView(env, userId, siteId) {
   const a = mine.results[0];
   return {
     rewards: { totals, count: grants.results.length },
-    affiliate: a ? { code: a.code, link: joinLink(env, a.code), active: !!a.active, referrals: a.referrals, paid: a.paid } : null,
+    affiliate: a ? { code: a.code, link: joinLink(env, a.code), active: !!(a.active && s.enabled), referrals: a.referrals, paid: a.paid } : null,
+    partner_offer: await partnerOffer(env, siteId, userId, s),
     // For the site's "join the partner program" card (only while the program is on).
     affiliate_program: s.enabled ? {
       self_join: s.self_join, label: s.referee_type === 'none' && !s.referee_label ? '' : refereeLabel(s, null, 'ILS'), reward: s.partner_features, reward_on: s.reward_on,
+      display: await displayView(env, s),
     } : null,
   };
 }
@@ -565,7 +639,7 @@ export async function join(request, env, code) {
     status: 302,
     headers: {
       location: target.href,
-      'set-cookie': `${COOKIE}=${encodeURIComponent(site.id + ':' + a.code)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${CLAIM_DAYS * DAY}${secure}`,
+      'set-cookie': `${COOKIE}=${encodeURIComponent(`${site.id}:${a.code}:${now()}`)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${CLAIM_DAYS * DAY}${secure}`,
       'cache-control': 'no-store',
     },
   });
@@ -646,13 +720,14 @@ export async function adminSaveSettings(request, env, h, siteId) {
   const partnerFeatures = parseFeatures(input.partner_features, 'מה שהשותף מקבל');
   const rewardOn = input.reward_on === 'paid' ? 'paid' : 'signup';
   await env.DB.prepare(
-    `INSERT INTO affiliate_settings (site_id, enabled, referee_type, referee_value, referee_months, referee_plan_ids, referee_features, referee_label, partner_features, reward_on, updated_at, self_join)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO affiliate_settings (site_id, enabled, referee_type, referee_value, referee_months, referee_plan_ids, referee_features, referee_label, partner_features, reward_on, updated_at, self_join, display)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(site_id) DO UPDATE SET enabled = excluded.enabled, self_join = excluded.self_join, referee_type = excluded.referee_type, referee_value = excluded.referee_value,
        referee_months = excluded.referee_months, referee_plan_ids = excluded.referee_plan_ids, referee_features = excluded.referee_features,
-       referee_label = excluded.referee_label, partner_features = excluded.partner_features, reward_on = excluded.reward_on, updated_at = excluded.updated_at`,
+       referee_label = excluded.referee_label, partner_features = excluded.partner_features, reward_on = excluded.reward_on, updated_at = excluded.updated_at, display = excluded.display`,
   ).bind(siteId, input.enabled ? 1 : 0, type, value, months, JSON.stringify(planIds), JSON.stringify(refereeFeatures),
-    String(input.referee_label || '').replace(/\s+/g, ' ').trim().slice(0, 120), JSON.stringify(partnerFeatures), rewardOn, now(), input.self_join ? 1 : 0).run();
+    String(input.referee_label || '').replace(/\s+/g, ' ').trim().slice(0, 120), JSON.stringify(partnerFeatures), rewardOn, now(), input.self_join ? 1 : 0,
+    JSON.stringify(input.display === undefined ? (await getSettings(env, siteId)).display : cleanDisplay(input.display))).run();
   return adminAffiliates(request, env, h, siteId);
 }
 

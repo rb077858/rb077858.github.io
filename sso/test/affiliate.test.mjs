@@ -127,7 +127,8 @@ test('the link: a cookie, then the first sign-in to the site is the partner’s'
   assert.equal(j.status, 302);
   assert.equal(j.headers.get('location'), SITE + '/?coupon=DANA');
   const cookie = j.headers.get('set-cookie').split(';')[0];
-  assert.equal(cookie, 'reem_ref=' + encodeURIComponent('timlul:DANA'));
+  assert.match(decodeURIComponent(cookie), /^reem_ref=timlul:DANA:\d+$/);
+  assert.match(j.headers.get('set-cookie'), new RegExp(`Max-Age=${20 * 86400}`));
   assert.equal((await mf.dispatchFetch(BASE + '/join/NOPE1', { redirect: 'manual' })).headers.get('location'), BASE + '/');
 
   await addUser('newbie', { site: false });
@@ -141,6 +142,17 @@ test('the link: a cookie, then the first sign-in to the site is the partner’s'
   const p = await me('partner');
   assert.equal(p.affiliate.referrals, 1);
   assert.deepEqual(p.rewards.totals, { minutes: 100 });
+});
+
+test('a click older than 20 days does not count any more', async () => {
+  await addUser('lateClick', { site: false });
+  await authorize('lateClick', 'reem_ref=' + encodeURIComponent(`timlul:DANA:${t0 - 21 * 86400}`));
+  assert.equal((await me('partner')).affiliate.referrals, 1);
+  await addUser('inTime', { site: false });
+  await authorize('inTime', 'reem_ref=' + encodeURIComponent(`timlul:DANA:${t0 - 19 * 86400}`));
+  const r = await db.prepare("SELECT offer_until FROM referrals WHERE user_id = 'inTime'").first();
+  assert.equal(r.offer_until, t0 + 86400, 'one day left');
+  await db.batch([db.prepare("DELETE FROM referrals WHERE user_id = 'inTime'"), db.prepare("DELETE FROM bonus_grants WHERE ref_user_id = 'inTime' OR user_id = 'inTime'")]);
 });
 
 test('the code works only for new users from that partner’s link, and only their partner’s code', async () => {
@@ -176,6 +188,14 @@ test('a discount code: its own PayPal plan, the referral on subscribing, the rew
   assert.equal(c.type, 'percent');
   const o = c.offers['timlul:pro'];
   assert.equal(o.first_price, 10);
+  // The discount waits for them on every visit, until it is used or 20 days passed.
+  const offer = (await me('payer')).partner_offer;
+  assert.deepEqual([offer.code, offer.type, offer.label], ['DANA', 'percent', '50% הנחה לחודש הראשון']);
+  assert.ok(Math.abs(offer.expires_at - t0 - 20 * 86400) < 120);
+  await db.prepare("UPDATE referrals SET offer_until = ? WHERE user_id = 'payer'").bind(t0 - 60).run();
+  assert.equal((await me('payer')).partner_offer, null);
+  assert.equal((await site('payer', '/api/billing/coupon', { code: 'DANA' })).status, 400, 'over');
+  await db.prepare("UPDATE referrals SET offer_until = ? WHERE user_id = 'payer'").bind(t0 + 86400).run();
   assert.equal(created[o.paypal_plan_id].billing_cycles[0].pricing_scheme.fixed_price.value, '10');
 
   subs['I-AFF1'] = { id: 'I-AFF1', status: 'ACTIVE', plan_id: o.paypal_plan_id, custom_id: 'timlul:payer', start_time: new Date().toISOString(),
@@ -185,6 +205,13 @@ test('a discount code: its own PayPal plan, the referral on subscribing, the rew
   assert.equal(p.affiliate.referrals, 2);
   assert.equal(p.affiliate.paid, 1);
   assert.deepEqual(p.rewards.totals, { minutes: 300 }, '100 on sign-up (newbie), +200 on payment');
+
+  // Used once: changing plans is at the full price, also with another code of the same partner.
+  assert.equal((await me('payer')).partner_offer, null);
+  await db.prepare("INSERT INTO affiliate_codes (code, site_id, user_id, active, created_at) VALUES ('DANA2', 'timlul', 'partner', 1, ?)").bind(t0).run();
+  for (const code of ['DANA', 'DANA2']) assert.match((await (await site('payer', '/api/billing/coupon', { code })).json()).message, /מחיר מלא/);
+  assert.equal((await site('payer', '/api/billing/activate', { subscription_id: 'I-AFF1' })).status, 200, 'the page asking again about the same subscription is fine');
+  await db.prepare("DELETE FROM affiliate_codes WHERE code = 'DANA2'").run();
 
   // The discount's PayPal plan, used by someone who didn't come through the link: cancelled.
   subs['I-AFF0'] = { ...subs['I-AFF1'], id: 'I-AFF0', custom_id: 'timlul:typist' };
@@ -231,7 +258,9 @@ test('self-join: closed until the switch is on, then a random code; the site see
   await settings({ referee_type: 'bonus', referee_features: { minutes: 30 }, partner_features: { minutes: 100 }, reward_on: 'paid', self_join: false });
   assert.equal((await site('fan', '/api/affiliate/join', {})).status, 403);
   let a = await me('fan');
-  assert.deepEqual(a.affiliate_program, { self_join: false, label: 'מתנה: 30 דקות', reward: { minutes: 100 }, reward_on: 'paid' });
+  const { display: shown, ...program } = a.affiliate_program;
+  assert.deepEqual(shown.join.partner, { what: '100 דקות', when: 'כשהחבר משלם בפעם הראשונה' });
+  assert.deepEqual(program, { self_join: false, label: 'מתנה: 30 דקות', reward: { minutes: 100 }, reward_on: 'paid' });
 
   await settings({ referee_type: 'bonus', referee_features: { minutes: 30 }, partner_features: { minutes: 100 }, reward_on: 'paid', self_join: true });
   const r = await site('fan', '/api/affiliate/join', {});
@@ -273,8 +302,8 @@ test('several codes per partner: only the primary is shown; old codes stay on or
   d = await (await codes('', { code: 'FAN2', keep_old: false })).json();
   fan = d.partners.find(p => p.user_id === 'fan');
   assert.deepEqual(fan.codes.map(c => [c.code, c.active, c.primary]), [[first, true, false], ['FANNY', false, false], ['FAN2', true, true]]);
-  await addUser('late');
-  assert.equal((await site('late', '/api/billing/coupon', { code: 'FANNY' })).status, 400, 'the replaced code is off');
+  await addUser('tooLate');
+  assert.equal((await site('tooLate', '/api/billing/coupon', { code: 'FANNY' })).status, 400, 'the replaced code is off');
   assert.equal((await mf.dispatchFetch(BASE + '/join/FANNY', { redirect: 'manual' })).headers.get('location'), BASE + '/');
 
   assert.equal((await codes('/FANNY/enable', {})).status, 200, 'changed my mind');
@@ -364,4 +393,27 @@ test('deleting the whole program: everything of the partners goes; bonuses only 
   assert.equal(d.given.count, 0);
   assert.deepEqual((await me('lastone')).rewards.totals, {});
   assert.deepEqual((await me('old')).rewards.totals, { minutes: 10 }, 'the welcome gift stays');
+});
+
+test('what the site shows is the admin’s choice, separately before joining and on the partner’s screen', async () => {
+  const put = body => mf.dispatchFetch(BASE + '/api/admin/sites/timlul/affiliates/settings', {
+    method: 'PUT', headers: { cookie: 'sso_session=adm', 'content-type': 'application/json', origin: BASE }, body: JSON.stringify(body),
+  }).then(r => r.json());
+  const base = { enabled: true, self_join: true, referee_type: 'bonus', referee_features: { minutes: 30 }, partner_features: { minutes: 100 }, reward_on: 'signup' };
+  const show = async () => (await (await site('old', '/api/userinfo')).json()).access.affiliate_program.display;
+  await put(base);
+  let d = await show();
+  assert.deepEqual(d.join.friend, { what: 'מתנה: 30 דקות', when: 'מיד עם ההרשמה' });
+  assert.deepEqual(d.mine.partner, { what: '100 דקות', when: 'כשהחבר נרשם' });
+  assert.deepEqual([d.mine.code, d.mine.stats, d.mine.paid], [true, true, true], 'everything is on until chosen otherwise');
+  await put({ ...base, display: { join: { friend: false, when: false, title: ' בואו  איתנו ' }, mine: { partner: false, stats: false, text: 'תודה' } } });
+  d = await show();
+  assert.equal(d.join.friend, null);
+  assert.deepEqual(d.join.partner, { what: '100 דקות', when: '' });
+  assert.equal(d.join.title, 'בואו איתנו');
+  assert.equal(d.mine.partner, null);
+  assert.equal(d.mine.friend.when, 'מיד עם ההרשמה', 'the other screen keeps its own choices');
+  assert.deepEqual([d.mine.stats, d.mine.paid, d.mine.text], [false, true, 'תודה']);
+  await put(base);
+  assert.equal((await show()).mine.text, 'תודה', 'a save without the choices keeps them');
 });

@@ -294,6 +294,20 @@ gtag('config', 'G-1068F5609K');
   .term-body .dim{color:var(--muted);} .term-body .hi{color:var(--green);} .term-body .err{color:#ff7b7b;}
   .term-body .wall-msg{color:var(--text);}
   .term-body a{color:var(--green);}
+  .term-body .me{color:var(--text);} .term-body .pend{opacity:.5;} .term-body .gone{color:var(--muted);font-style:italic;}
+  .term-body .art{white-space:pre;overflow-x:auto;line-height:1.2;}
+  .term-body .cmd{background:none;border:none;padding:0;font:inherit;color:var(--green);cursor:pointer;text-decoration:underline dotted;}
+  .term-status{color:var(--muted);min-height:0;}
+  .term-brk{
+    margin-left:auto;background:rgba(255,123,123,.12);border:1px solid rgba(255,123,123,.45);color:#ff9b9b;border-radius:6px;
+    font:inherit;padding:.25rem .6rem;cursor:pointer;
+  }
+  .nano{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;background:#010805;font-family:var(--font-mono);font-size:.9rem;}
+  .nano .nb{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;padding:.5rem .9rem;background:rgba(0,255,136,.12);color:var(--green-soft);}
+  .nano .nb span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .nano .nb button{background:none;border:1px solid var(--panel-border);border-radius:6px;color:var(--green);font:inherit;padding:.2rem .6rem;cursor:pointer;}
+  .nano textarea{flex:1;resize:none;border:none;outline:none;background:transparent;color:var(--text);caret-color:var(--green);font:inherit;line-height:1.55;padding:1rem;}
+  @media (max-width:600px){.nano textarea{font-size:16px;}}
   .term-input{display:flex;gap:.5rem;align-items:center;}
   .term-input .ps{color:var(--green);white-space:nowrap;}
   .term-input input{
@@ -463,9 +477,9 @@ gtag('config', 'G-1068F5609K');
 <section id="members">
   <div class="container">
     <h2>Members terminal</h2>
-    <p class="section-lead">A little corner of the site that only signed-in members can use — run commands, leave your mark on the wall, and bend the Matrix to your will.</p>
+    <p class="section-lead">A little corner of the site that only signed-in members can use — run commands, leave your mark on the wall, open a netcat to another member, keep a few text files, and bend the Matrix to your will.</p>
     <div class="terminal term-locked" id="terminal">
-      <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i><span id="term-title">guest@reem.bi: ~</span></div>
+      <div class="term-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span id="term-title">guest@reem.bi: ~</span><button class="term-brk" type="button" id="term-brk" title="Ctrl+C" hidden>^C exit</button></div>
       <div class="term-body" id="term-body" aria-live="polite">
         <div class="ln dim">Last login: never · tty1</div>
         <div class="ln"><span class="hi">guest@reem.bi</span>:~$ whoami</div>
@@ -698,18 +712,20 @@ document.getElementById('year').textContent = new Date().getFullYear();
   const term = document.getElementById('terminal');
   const body = document.getElementById('term-body');
   const lockedHtml = body.innerHTML;
-  let user = null, history = [], hIndex = 0, input;
+  let user = null, history = [], hIndex = 0, input, statusEl;
+  let mode = null; // a program that took over the input (nc, support): { ps, title, onLine(text), onBreak() }
 
   function print(html, cls) {
     const div = document.createElement('div');
     div.className = 'ln' + (cls ? ' ' + cls : '');
     div.innerHTML = html;
-    body.insertBefore(div, input ? input.parentElement : null);
+    body.insertBefore(div, input ? statusEl : null);
     body.scrollTop = body.scrollHeight;
     return div;
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const prompt = () => `<span class="hi">${esc(handle(user))}@reem.bi</span>:~$`;
+  let cwd = '/'; // where we are in the home folder
+  const prompt = () => `<span class="hi">${esc(handle(user))}@reem.bi</span>:~${cwd === '/' ? '' : bdi(cwd)}$`;
   const ago = t => {
     const s = Math.floor(Date.now() / 1000) - t;
     if (s < 60) return 'just now';
@@ -734,13 +750,474 @@ document.getElementById('year').textContent = new Date().getFullYear();
   ];
   const COLORS = { green: '#0F0', red: '#ff3355', blue: '#33aaff', purple: '#b266ff', gold: '#ffcc00', pink: '#ff66cc', white: '#e8fff2' };
 
-  const COMMANDS = {
-    help: {
-      desc: 'list commands',
-      run() {
-        Object.entries(COMMANDS).forEach(([k, c]) => { if (c.desc) print(`  <span class="hi">${k.padEnd(9)}</span> <span class="dim">${c.desc}</span>`); });
+  // --- netcat between members ---
+  // Every member has a fixed address in a made-up network; the server (login.reembir.com, src/netcat.js) connects them.
+  const netBase = new URL(auth.accountUrl()).origin;
+  const bdi = s => `<bdi dir="auto">${esc(s)}</bdi>`;
+  const brk = document.getElementById('term-brk');
+  const pageTitle = document.title;
+  const nudge = text => { if (document.hidden) document.title = text + ' · ' + pageTitle; };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = pageTitle; });
+
+  function setMode(m) {
+    mode = m;
+    brk.hidden = !m;
+    if (!input) return;
+    statusEl.textContent = '';
+    input.parentElement.querySelector('.ps').innerHTML = m ? m.ps : prompt();
+    document.getElementById('term-title').textContent = m ? m.title : `${handle(user)}@reem.bi: ~`;
+    input.setAttribute('aria-label', m ? m.title : 'terminal input');
+    input.focus({ preventScroll: true });
+  }
+  brk.onclick = () => { if (mode) mode.onBreak(); };
+
+  const isPort = v => /^\d{1,5}$/.test(v || '') && Number(v) >= 1 && Number(v) <= 65535;
+  const isIp = v => /^\d{1,3}(\.\d{1,3}){3}$/.test(v || '');
+  const NC_ERR = {
+    port: 'nc: port number invalid (1-65535)', in_use: 'nc: Address already in use', refused: 'Connection refused', no_route: 'No route to host',
+    full: 'nc: this room is full', slow: 'slow down a little…', nobody: 'nobody is connected yet', long: 'message too long (1000 characters max)', busy: 'nc: already connected', server: 'network error, try again',
+  };
+  const SERVICES = { 21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'domain', 80: 'http', 443: 'https', 666: 'doom', 1337: 'elite', 3000: 'dev-server', 4444: 'totally-not-metasploit', 6667: 'irc', 8080: 'http-proxy', 31337: 'back-orifice' };
+
+  /** An open socket to the network (a one-time ticket first, so that the sign-in token is never in a URL). */
+  async function netOpen() {
+    const { ticket, ip } = await auth.api('/api/nc/ticket', { body: {} });
+    const ws = new WebSocket(netBase.replace(/^http/, 'ws') + '/api/nc/ws?ticket=' + encodeURIComponent(ticket));
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => { reject(new Error('Connection timed out')); ws.close(); }, 10000);
+      ws.onopen = () => { clearTimeout(t); resolve(); };
+      ws.onerror = ws.onclose = () => { clearTimeout(t); reject(new Error('Network is unreachable')); };
+    });
+    const ping = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 25000);
+    const net = { ip, ws, on: () => {}, down: () => {}, send: d => ws.send(JSON.stringify(d)), close: () => { clearInterval(ping); ws.onclose = null; ws.close(1000); } };
+    ws.onerror = null;
+    ws.onclose = () => { clearInterval(ping); net.down(); };
+    ws.onmessage = e => { if (e.data !== 'pong') net.on(JSON.parse(e.data)); };
+    return net;
+  }
+
+  /** One question to the network, e.g. which ports are open on an address. */
+  async function netAsk(msg) {
+    const net = await netOpen();
+    try {
+      return await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('Connection timed out')), 8000);
+        net.on = d => { clearTimeout(t); if (d.t === 'err') reject(new Error(NC_ERR[d.code] || 'network error')); else resolve(d); };
+        net.down = () => { clearTimeout(t); reject(new Error('Connection reset')); };
+        net.send(msg);
+      });
+    } finally { net.close(); }
+  }
+
+  async function sendReport(target, reason) {
+    const r = await auth.api('/api/term/report', { body: { target, reason } });
+    return r.again ? `you already reported ${target}. we have it.` : `✓ ${target} reported. a human will look at it — thank you.`;
+  }
+
+  async function netcat(first) {
+    const lines = [];              // everything on the screen from this session: wiped at the end
+    const byId = new Map(), pending = new Map();
+    let lastTheirs = null, state = 'connecting', seq = 0, net;
+    const out = (html, cls) => { const l = print(html, cls); lines.push(l); return l; };
+    const finish = note => {
+      if (net) net.close();
+      lines.forEach(l => l.remove());
+      setMode(null);
+      print(note || 'connection closed. nothing was kept on this screen.', 'dim');
+    };
+    const over = text => { // the other side is gone: the text stays until Enter, so there is still time to report
+      state = 'over';
+      if (net) net.close();
+      out(text, 'dim');
+      out('press Enter to clear this conversation (or /report first)', 'dim');
+      statusEl.textContent = '';
+    };
+    const who = p => `<span class="hi">${bdi(p.name)}</span><span class="dim">@${esc(p.ip)}</span>`;
+
+    try { net = await netOpen(); } catch (err) { return print('nc: ' + esc(err.message), 'err'); }
+
+    net.down = () => over(state === 'listen' ? 'nc: the network went down. run it again to keep listening.' : 'nc: connection lost');
+    net.on = d => {
+      if (d.t === 'listening') {
+        state = 'listen';
+        out(`listening on <span class="hi">${esc(d.ip)}</span> port <span class="hi">${d.port}</span>${d.keep ? ' <span class="dim">(room: up to 10 can join)</span>' : ''} …`);
+        out(`<span class="dim">another member connects with:</span> nc ${esc(d.ip)} ${d.port}`);
+        statusEl.textContent = '⌛ waiting for a connection';
+      } else if (d.t === 'open') {
+        state = 'open';
+        out(`Connection to ${esc(d.ip)} ${d.port} port [tcp/${esc(SERVICES[d.port] || '*')}] <span class="hi">succeeded!</span>`);
+        if (d.peers.length) out(`<span class="dim">connected:</span> ${d.peers.map(who).join(', ')}`);
+        hello();
+      } else if (d.t === 'joined') {
+        const again = state === 'open';
+        state = 'open';
+        statusEl.textContent = '';
+        out(`Connection received on ${esc(d.ip)} ${d.from} — ${who(d)}`, 'hi');
+        nudge('🔌 ' + d.name + ' connected');
+        if (!again) hello();
+      } else if (d.t === 'left') {
+        out(`${who(d)} <span class="dim">left</span>`);
+      } else if (d.t === 'msg') {
+        lastTheirs = d.id;
+        byId.set(d.id, out(`<span class="hi">${bdi(d.name)}</span><span class="dim">[n${d.id}]</span> ${bdi(d.text)}`, 'wall-msg'));
+        nudge('💬 ' + d.name);
+      } else if (d.t === 'sent') {
+        const l = pending.get(d.cid);
+        pending.delete(d.cid);
+        if (l) { l.classList.remove('pend'); byId.set(d.id, l); }
+      } else if (d.t === 'del') {
+        const l = byId.get(d.id);
+        if (l) { l.textContent = '[message removed by the admin]'; l.className = 'ln gone'; }
+      } else if (d.t === 'closed') {
+        over(`${who(d)} ${d.why === 'reset' ? 'was disconnected' : 'closed the connection'}`);
+      } else if (d.t === 'kick') {
+        net.down = () => {};
+        over(d.reason === 'blocked' ? 'you were blocked from the network. type "support" (after Enter) to talk to us.'
+          : d.reason === 'ip' ? `your address changed to <span class="hi">${esc(d.ip)}</span>, so the connection dropped.` : 'connection reset');
+      } else if (d.t === 'err') {
+        const l = d.cid && pending.get(d.cid);
+        if (l) { pending.delete(d.cid); l.classList.remove('pend'); l.classList.add('gone'); out(`not sent: ${NC_ERR[d.code] || 'network error'}`, 'err'); }
+        else if (state === 'connecting') finishError(d.code);
+        else out(NC_ERR[d.code] || 'network error', 'err');
+      }
+    };
+    const finishError = code => {
+      net.close(); setMode(null);
+      print(code === 'refused' || code === 'no_route' ? `nc: connect to ${esc(first.ip)} port ${first.port} (tcp) failed: ${NC_ERR[code]}` : NC_ERR[code] || 'network error', 'err');
+    };
+    let greeted = false;
+    const hello = () => {
+      if (greeted) return;
+      greeted = true;
+      out('type and press Enter. /report flags the last message, /help for more, Ctrl+C hangs up.', 'dim');
+      out('it vanishes from both screens at the end, but the site admin can read messages (to handle reports).', 'dim');
+    };
+
+    setMode({
+      ps: '<span class="dim">nc&gt;</span>',
+      title: first.t === 'listen' ? `nc -l${first.keep ? 'k' : ''} ${first.port}` : `nc ${first.ip} ${first.port}`,
+      onBreak: () => finish(state === 'listen' ? 'nc: stopped listening.' : ''),
+      async onLine(text) {
+        const cmd = text.match(/^\/(\w+)\s*(.*)$/); // a message that starts with / : put a space before it
+        if (cmd) {
+          const [, name, rest] = cmd;
+          if (name === 'quit' || name === 'exit' || name === 'q') return finish();
+          if (name === 'help') return void out('/report [n12] [reason] — report a message (the last one, or by its number)\n/quit — hang up (same as Ctrl+C)\nto send a line that starts with "/", put a space before it', 'dim');
+          if (name === 'report') {
+            const m = rest.match(/^\[?(n\d+)\]?\s*(.*)$/i);
+            const target = m ? m[1].toLowerCase() : lastTheirs && 'n' + lastTheirs;
+            if (!target) return void out('nothing to report yet', 'err');
+            try { out(await sendReport(target, m ? m[2] : rest), 'hi'); } catch (err) { out(esc(err.message), 'err'); }
+            return;
+          }
+          return void out(`unknown: /${esc(name)} — see /help`, 'err');
+        }
+        if (state === 'over') return finish(text.trim() ? 'the connection was already closed, so that was not sent.' : '');
+        if (!text.trim()) return;
+        if (state !== 'open') return void out(NC_ERR.nobody, 'err');
+        const cid = String(++seq);
+        pending.set(cid, out(`<span class="dim">you</span> ${bdi(text.trim())}`, 'me pend'));
+        net.send({ t: 'msg', text, cid });
+      },
+    });
+    net.send(first);
+  }
+
+  // --- the support chat, inside the terminal (the same conversation as the chat window; widget.js "attach") ---
+  async function supportChat() {
+    const loading = print('connecting to support…', 'dim');
+    for (let i = 0; i < 40 && !(window.ReemChat && window.ReemChat.__loaded); i++) await sleep(200);
+    loading.remove();
+    if (!window.ReemChat || !window.ReemChat.attach) return print('the support chat could not be loaded. write to support@reembir.com', 'err');
+    const shown = new Map(); // message → its line
+    let st = { status: 'loading' }, chat, intro = false, ask = null, draft = '', extra = {}, wasOpen = false, lastError = '', closed = false;
+    const leave = note => { closed = true; chat.detach(); setMode(null); print(note, 'dim'); };
+    const link = (url, text) => (/^https?:\/\//i.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text));
+    const rich = s => esc(s).replace(/https?:\/\/[^\s<]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+    const body1 = m => {
+      const meta = m.meta || {};
+      if (m.kind === 'file') return '📎 ' + link('https://chat.reembir.com' + (meta.url || ''), m.body);
+      if (m.kind === 'pay') return `💳 payment request: ${esc(meta.amount_text || '')} — ${bdi(meta.description || m.body)} ${meta.status && meta.status !== 'open' ? `<span class="dim">[${esc(meta.status)}]</span>` : link(meta.link || '', '[pay ↗]')}`;
+      return `<bdi dir="auto">${rich(m.sender_type === 'agent' && meta.tr && meta.tr.text ? meta.tr.text : m.body)}</bdi>`;
+    };
+    const lineOf = m => {
+      if (m.kind === 'event') {
+        const t = (m.meta || {}).type, n = esc((m.meta || {}).name || '');
+        return ['dim', `* ${t === 'joined' || t === 'transferred' ? `${n} joined the chat` : t === 'closed' ? 'the chat ended' : t === 'reopened' ? 'the chat was reopened' : bdi(m.body)}`];
+      }
+      if (m.sender_type === 'visitor') return ['me' + (m._pending ? ' pend' : ''), `<span class="dim">you</span> ${body1(m)}${m._failed ? ' <span class="err">(not sent, write it again)</span>' : ''}`];
+      return ['wall-msg', `<span class="hi">${bdi(m.sender_name || 'support')}</span>${m.meta && m.meta.ai ? '<span class="dim"> · AI</span>' : ''}<span class="dim">:</span> ${body1(m)}`];
+    };
+    const onState = s => {
+      if (closed) return;
+      st = s;
+      if (s.status === 'loading') { statusEl.textContent = 'connecting…'; return; }
+      if (s.status !== 'ready') return leave(s.status === 'blocked' ? 'the support chat is not available for you.' : 'support is unreachable right now. write to support@reembir.com');
+      const isOpen = !!s.conv && s.conv.status === 'open';
+      if (!intro) {
+        intro = true;
+        print(`┌─ <span class="hi">support</span> ─ ${s.available ? 'we are here' : 'nobody is online right now: leave a message and we will answer by email'}`);
+        print(`└─ <span class="dim">${isOpen ? 'you have an open chat, continue it' : 'write your question'} and press Enter · /end finishes the chat · Ctrl+C goes back (the chat stays open)</span>`);
+      }
+      const list = isOpen || wasOpen ? s.messages : [];
+      list.slice(intro === 'done' ? 0 : -20).forEach(m => {
+        const key = (m.meta && m.meta.client_id) || m.id;
+        const [cls, html] = lineOf(m);
+        const had = shown.get(key);
+        if (had) { if (had.html !== html || had.cls !== cls) { had.el.innerHTML = html; had.el.className = 'ln ' + cls; had.html = html; had.cls = cls; } return; }
+        shown.set(key, { el: print(html, cls), html, cls });
+        if (m.sender_type === 'agent') nudge('💬 support');
+      });
+      intro = 'done';
+      statusEl.textContent = s.typing ? `${s.typing} is typing…` : '';
+      if (s.error && s.error !== lastError) print(esc(s.error), 'err');
+      lastError = s.error;
+      if (wasOpen && !isOpen && s.conv && s.conv.status === 'closed') {
+        if (s.rating) { ask = 'rate'; print('how was it? type 1-5 (5 = great), or Enter to skip', 'hi'); } else return leave('chat closed. come back any time: support');
+      }
+      wasOpen = isOpen && s.conv.id !== -1;
+    };
+    const LABEL = { name: 'your name', email: 'your email (so we can answer)', phone: 'your phone number' };
+    const next = () => { // what the chat asks for before the first message
+      const need = (st.needs || []).find(k => !extra[k]);
+      if (need) { ask = need; print(`${LABEL[need]}:`, 'hi'); return; }
+      if ((st.topics || []).length && extra.topic === undefined) { ask = 'topic'; print(st.topics.map((t, i) => `  <span class="hi">[${i + 1}]</span> ${bdi(t)}`).join('\n')); print('what is it about? type a number, or Enter to skip', 'hi'); return; }
+      ask = null;
+      chat.send(draft, extra);
+      draft = ''; extra = {};
+    };
+    setMode({
+      ps: '<span class="dim">support&gt;</span>', title: 'support@reem.bi',
+      onBreak: () => leave(wasOpen ? 'back to the shell. the chat is still open: type "support" to continue it.' : 'back to the shell.'),
+      onLine(raw) {
+        const text = raw.trim();
+        if (st.status !== 'ready') return;
+        if (ask === 'rate') {
+          if (/^[1-5]$/.test(text)) { chat.rate(Number(text)); return leave('thanks for the rating! ' + '★'.repeat(Number(text))); }
+          return leave('chat closed. come back any time: support');
+        }
+        if (/^\/(quit|exit|q)$/.test(text)) return this.onBreak();
+        if (text === '/end') { if (wasOpen) chat.end(); else leave('back to the shell.'); return; }
+        if (text === '/help') return void print('/end — finish the chat\n/quit — back to the shell, the chat stays open (same as Ctrl+C)', 'dim');
+        if (ask) {
+          if (ask === 'topic') extra.topic = st.topics[Number(text) - 1] || '';
+          else if (!text || (ask === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text))) return void print(`${LABEL[ask]}?`, 'err');
+          else extra[ask] = text;
+          return next();
+        }
+        if (!text) return;
+        if (st.conv && st.conv.status === 'open') { chat.send(text); return; }
+        draft = text;
+        next();
+      },
+    });
+    chat = window.ReemChat.attach(onState);
+  }
+
+  // --- files: a small home folder, saved on the server (login.reembir.com, src/files.js) ---
+  let fs = null; // { files: [{ path, dir, body, size, updated_at }], used, quota }
+  const loadFs = async () => (fs = await auth.api('/api/term/fs'));
+  const saveFs = async op => (fs = await auth.api('/api/term/fs', { body: op }));
+  const node = p => (p === '/' ? { path: '/', dir: true, size: 0 } : fs.files.find(f => f.path === p));
+  const children = p => fs.files.filter(f => f.path.slice(0, f.path.lastIndexOf('/')) === (p === '/' ? '' : p)).sort((a, b) => a.path.localeCompare(b.path));
+  const base = p => p.slice(p.lastIndexOf('/') + 1);
+  const join = (dir, name) => (dir === '/' ? '' : dir) + '/' + name;
+  const kb = n => (n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB');
+  /** "notes/../a.txt", "~", "/x" → an absolute path in the home folder. */
+  function resolve(p) {
+    p = String(p || '');
+    const out = /^[~/]/.test(p) ? [] : cwd.split('/').filter(Boolean);
+    for (const part of p.replace(/^~/, '').split('/')) { if (part === '..') out.pop(); else if (part && part !== '.') out.push(part); }
+    return '/' + out.join('/');
+  }
+  const fail = (cmd, what, why) => print(`${cmd}: ${what ? bdi(what) + ': ' : ''}${why}`, 'err');
+  const NOT_FOUND = 'No such file or directory';
+  const nameOf = f => (f.dir ? `<span class="hi">${bdi(base(f.path))}/</span>` : bdi(base(f.path)));
+
+  /** The text editor. Resolves when it is closed. */
+  function nano(path) {
+    return new Promise(resolve => {
+      const f = node(path);
+      const box = document.createElement('div');
+      box.className = 'nano';
+      box.innerHTML = `<div class="nb"><span></span></div><textarea spellcheck="false" dir="auto" aria-label="text editor" maxlength="16384"></textarea>
+        <div class="nb"><button type="button" data-save>^S Save</button><button type="button" data-exit>^X Exit</button><span></span></div>`;
+      const [title, info] = box.querySelectorAll('.nb span');
+      const area = box.querySelector('textarea');
+      let saved = f ? f.body : '', busy = false, sure = false;
+      area.value = saved;
+      const dirty = () => area.value !== saved;
+      const draw = msg => { title.textContent = `nano — ~${path}${dirty() ? ' *' : ''}`; info.textContent = msg || ''; };
+      const save = async () => {
+        if (busy) return;
+        busy = true;
+        const text = area.value;
+        draw('saving…');
+        try { await saveFs({ op: 'write', path, body: text }); saved = text; sure = false; draw(`✓ saved (${kb(node(path).size)})`); } catch (err) { draw('✗ ' + err.message); }
+        busy = false;
+      };
+      const exit = () => {
+        if (dirty() && !sure) { sure = true; return draw('not saved! ^S to save, ^X again to leave without saving'); }
+        box.remove();
+        closeNano = null;
+        resolve();
+      };
+      area.oninput = () => { sure = false; draw(); };
+      box.onkeydown = e => {
+        if (e.ctrlKey || e.metaKey) {
+          if (e.code === 'KeyS' || (e.ctrlKey && e.code === 'KeyO')) { e.preventDefault(); save(); }
+          // Ctrl+X stays "cut" while text is selected.
+          else if (e.ctrlKey && e.code === 'KeyX' && area.selectionStart === area.selectionEnd) { e.preventDefault(); exit(); }
+        } else if (e.key === 'Escape') { e.preventDefault(); exit(); }
+      };
+      box.querySelector('[data-save]').onclick = () => { save(); area.focus(); };
+      box.querySelector('[data-exit]').onclick = () => { exit(); if (box.isConnected) area.focus(); };
+      closeNano = () => { box.remove(); closeNano = null; resolve(); };
+      term.appendChild(box);
+      draw(f ? '' : 'new file');
+      area.focus();
+      area.setSelectionRange(0, 0);
+    });
+  }
+  let closeNano = null;
+
+  /** "a 'b c' d" → ['a', 'b c', 'd'] */
+  const words = s => [...s.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(m => m[1] ?? m[2] ?? m[3]);
+  const split = args => [args.filter(a => /^-./.test(a)).join(''), args.filter(a => !/^-./.test(a))];
+  /** Where a file lands for mv / cp: into the folder when the target is one. */
+  const target = (from, to) => { const p = resolve(to), t = node(p); return t && t.dir ? join(p, base(from)) : p; };
+
+  const FILES = {
+    ls: {
+      desc: 'list files: ls · ls -l · ls notes', async run(args) {
+        const [flags, [p]] = split(args);
+        await loadFs();
+        const f = node(resolve(p));
+        if (!f) return fail('ls', p, NOT_FOUND);
+        const list = f.dir ? children(f.path) : [f];
+        if (!list.length) return print('empty. make a file with "nano hello.txt"', 'dim');
+        if (!flags.includes('l')) return print(list.map(nameOf).join('   '));
+        print(list.map(x => `<span class="dim">${x.dir ? 'drwx' : '-rw-'}  ${(x.dir ? '-' : kb(x.size)).padStart(8)}  ${esc(new Date(x.updated_at * 1000).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))}</span>  ${nameOf(x)}`).join('\n'));
       },
     },
+    cd: {
+      desc: 'change folder: cd notes · cd .. · cd', run([p]) {
+        const to = resolve(p || '~'), f = node(to);
+        if (!f) return fail('cd', p, NOT_FOUND);
+        if (!f.dir) return fail('cd', p, 'Not a directory');
+        cwd = to;
+      },
+    },
+    pwd: { desc: 'which folder am I in', run() { print(`/home/${esc(handle(user))}${cwd === '/' ? '' : bdi(cwd)}`); } },
+    nano: {
+      desc: 'write or edit a text file: nano todo.txt', async run([p]) {
+        if (!p) return print('usage: nano &lt;file&gt;', 'err');
+        await loadFs();
+        const path = resolve(p), f = node(path);
+        const up = node(path.slice(0, path.lastIndexOf('/')) || '/');
+        if (f && f.dir) return fail('nano', p, 'Is a directory');
+        if (!up || !up.dir) return fail('nano', p, NOT_FOUND);
+        await nano(path);
+      },
+    },
+    cat: {
+      desc: 'show a file: cat todo.txt', run(args) {
+        if (!args.length) return print('usage: cat &lt;file&gt;', 'err');
+        args.forEach(p => {
+          const f = node(resolve(p));
+          if (!f) return fail('cat', p, NOT_FOUND);
+          if (f.dir) return fail('cat', p, 'Is a directory');
+          if (f.body) f.body.replace(/\n$/, '').split('\n').forEach(l => print(bdi(l), 'wall-msg'));
+        });
+      },
+    },
+    mkdir: {
+      desc: 'make a folder: mkdir notes', async run(args) {
+        const [, list] = split(args);
+        if (!list.length) return print('usage: mkdir &lt;folder&gt;', 'err');
+        for (const p of list) try { await saveFs({ op: 'mkdir', path: resolve(p) }); } catch (err) { fail('mkdir', p, esc(err.message)); }
+      },
+    },
+    touch: {
+      desc: 'make an empty file', async run(args) {
+        if (!args.length) return print('usage: touch &lt;file&gt;', 'err');
+        for (const p of args) if (!node(resolve(p))) try { await saveFs({ op: 'write', path: resolve(p), body: '' }); } catch (err) { fail('touch', p, esc(err.message)); }
+      },
+    },
+    rm: {
+      desc: 'delete: rm old.txt · rm -r folder', async run(args) {
+        const [flags, list] = split(args);
+        if (!list.length) return print('usage: rm &lt;file&gt; · rm -r &lt;folder&gt;', 'err');
+        for (const p of list) {
+          const path = resolve(p), f = node(path);
+          if (path === '/') { print('rm: it is dangerous to operate recursively on "/". nice try 😏', 'err'); continue; }
+          if (!f) { fail('rm', p, NOT_FOUND); continue; }
+          if (f.dir && !/r/i.test(flags)) { fail('rm', p, 'Is a directory (use rm -r)'); continue; }
+          try { await saveFs({ op: 'rm', path }); } catch (err) { fail('rm', p, esc(err.message)); }
+        }
+        while (!node(cwd)) cwd = cwd.slice(0, cwd.lastIndexOf('/')) || '/';
+      },
+    },
+    mv: {
+      desc: 'move or rename: mv a.txt b.txt', async run([from, to]) {
+        if (!from || !to) return print('usage: mv &lt;from&gt; &lt;to&gt;', 'err');
+        const a = resolve(from), b = target(a, to), here = cwd === a || cwd.startsWith(a + '/');
+        try { await saveFs({ op: 'mv', path: a, to: b }); if (here) cwd = b + cwd.slice(a.length); } catch (err) { fail('mv', from, esc(err.message)); }
+      },
+    },
+    cp: {
+      desc: 'copy a file: cp a.txt b.txt', async run([from, to]) {
+        if (!from || !to) return print('usage: cp &lt;from&gt; &lt;to&gt;', 'err');
+        const f = node(resolve(from));
+        if (!f) return fail('cp', from, NOT_FOUND);
+        if (f.dir) return fail('cp', from, 'Is a directory (only files can be copied)');
+        try { await saveFs({ op: 'write', path: target(f.path, to), body: f.body }); } catch (err) { fail('cp', to, esc(err.message)); }
+      },
+    },
+    tree: {
+      desc: 'all your folders and files', async run() {
+        await loadFs();
+        const lines = ['<span class="hi">~</span>'];
+        const walk = (dir, pad) => children(dir).forEach((f, i, a) => {
+          const last = i === a.length - 1;
+          lines.push(`<span class="dim">${pad}${last ? '└── ' : '├── '}</span>${nameOf(f)}`);
+          if (f.dir) walk(f.path, pad + (last ? '    ' : '│   '));
+        });
+        walk('/', '');
+        print(lines.join('\n'), 'art');
+      },
+    },
+    df: {
+      desc: 'how much room is left', async run() {
+        await loadFs();
+        const pct = Math.round(fs.used / fs.quota * 100), n = Math.min(20, Math.ceil(pct / 5));
+        print(`[<span class="hi">${'█'.repeat(n)}</span>${'░'.repeat(20 - n)}] ${pct}%  ${kb(fs.used)} of ${kb(fs.quota)}`);
+      },
+    },
+  };
+  Object.values(FILES).forEach(c => { c.files = true; });
+
+  const list = names => names.forEach(k => print(`  <span class="hi">${k.padEnd(9)}</span> <span class="dim">${COMMANDS[k].desc}</span>`));
+
+  const COMMANDS = {
+    help: {
+      desc: 'the basic commands',
+      run() {
+        list(['ip', 'nc', 'wall', 'sign', 'ls', 'cd', 'nano', 'cat', 'support', 'clear']);
+        print('type <span class="hi">commands</span> to see all of them', 'dim');
+      },
+    },
+    commands: {
+      desc: 'every command there is',
+      run() {
+        for (const [title, names] of [
+          ['network', ['ip', 'nc', 'nmap']], ['wall', ['wall', 'sign', 'report']], ['files', Object.keys(FILES)],
+          ['site', ['support', 'projects', 'open', 'contact', 'whoami', 'logout']], ['more', ['date', 'echo', 'fortune', 'hack', 'matrix', 'clear', 'help']],
+        ]) { print(title, 'dim'); list(names); }
+        print('↑/↓ history · Tab completes commands and file names', 'dim');
+      },
+    },
+    ...FILES,
     whoami: {
       desc: 'your account',
       run() {
@@ -772,7 +1249,8 @@ document.getElementById('year').textContent = new Date().getFullYear();
           const { messages } = await auth.api('/api/wall');
           line.remove();
           if (!messages.length) return print('the wall is empty — be the first: sign &lt;message&gt;', 'dim');
-          messages.slice().reverse().forEach(m => print(`<span class="hi">${esc(m.name)}</span> <span class="dim">(${ago(m.created_at)})</span> <span class="wall-msg">${esc(m.message)}</span>`));
+          messages.slice().reverse().forEach(m => print(`<span class="hi">${esc(m.name)}</span> <span class="dim">${m.ip ? '@' + esc(m.ip) + ' ' : ''}(${ago(m.created_at)}) [w${m.id}]</span> <span class="wall-msg">${bdi(m.message)}</span>`));
+          print('something wrong here? report &lt;number&gt; [reason], e.g. report w12 spam', 'dim');
         } catch (err) { line.className = 'ln err'; line.textContent = err.message; }
       },
     },
@@ -787,6 +1265,54 @@ document.getElementById('year').textContent = new Date().getFullYear();
         } catch (err) { print(esc(err.message), 'err'); }
       },
     },
+    ip: {
+      desc: 'your address on the members network',
+      async run() {
+        const { ip, blocked } = await auth.api('/api/term/me');
+        print(`2: <span class="hi">reem0</span>: &lt;MEMBERS,MULTICAST,${blocked ? '<span class="err">BLOCKED</span>' : 'UP'}&gt; mtu 1337 state ${blocked ? 'DOWN' : 'UP'}\n    inet <span class="hi">${esc(ip)}</span>/8 scope members reem0`);
+        print('it is yours for good, and only exists in here. want another one? ask with "support"', 'dim');
+      },
+    },
+    nc: {
+      desc: 'netcat to another member: nc -l 4444 · nc 10.1.2.3 4444',
+      async run(args) {
+        const flags = args.filter(a => /^-/.test(a)).join('').replace(/-/g, '');
+        const rest = args.filter(a => !/^-/.test(a));
+        if (/^[lkvnp]*l[lkvnp]*$/.test(flags)) {
+          if (rest.length !== 1 || !isPort(rest[0])) return print('usage: nc -l &lt;port&gt; — any port, 1 to 65535', 'err');
+          return netcat({ t: 'listen', port: Number(rest[0]), keep: flags.includes('k') });
+        }
+        if (rest.length === 2 && isIp(rest[0]) && isPort(rest[1]) && /^[vn]*$/.test(flags)) return netcat({ t: 'connect', ip: rest[0], port: Number(rest[1]) });
+        print([
+          '<span class="hi">nc -l 4444</span>        <span class="dim">wait for one member on port 4444</span>',
+          '<span class="hi">nc -lk 4444</span>       <span class="dim">a room: up to 10 members at once</span>',
+          '<span class="hi">nc 10.1.2.3 4444</span>  <span class="dim">connect to a member who listens</span>',
+          '<span class="hi">nmap 10.1.2.3</span>     <span class="dim">see which ports they have open</span>',
+          '<span class="dim">your address: "ip" · other members\' addresses: "wall"</span>',
+        ].join('\n'));
+      },
+    },
+    nmap: {
+      desc: 'open ports of a member: nmap 10.1.2.3',
+      async run(args) {
+        if (!isIp(args[0])) return print('usage: nmap &lt;ip&gt;', 'err');
+        const line = print(`scanning ${esc(args[0])}…`, 'dim');
+        const r = await netAsk({ t: 'scan', ip: args[0] }).finally(() => line.remove());
+        if (!r.up) return print(`${esc(r.ip)}: no such host`, 'err');
+        print(`nmap scan report for <span class="hi">${esc(r.ip)}</span>`);
+        if (!r.ports.length) return print('all 65535 scanned ports are closed (nobody is listening)', 'dim');
+        print('<span class="dim">PORT        STATE  SERVICE</span>\n' + r.ports.map(p => `${(p + '/tcp').padEnd(11)} <span class="hi">open</span>   ${esc(SERVICES[p] || 'unknown')}`).join('\n'));
+      },
+    },
+    report: {
+      desc: 'report a message: report w12 spam (wall) · report n34 (netcat)',
+      async run(args) {
+        const t = (args[0] || '').replace(/[[\]]/g, '').toLowerCase();
+        if (!/^[wn]\d+$/.test(t)) return print('usage: report &lt;number&gt; [reason] — the number is next to each message, e.g. report w12 spam', 'err');
+        print(esc(await sendReport(t, args.slice(1).join(' '))), 'hi');
+      },
+    },
+    support: { desc: 'talk to support, right here', run: () => supportChat() },
     matrix: {
       desc: 'recolor the background: matrix red|blue|purple|gold|pink|rainbow|green',
       run(args) {
@@ -812,8 +1338,31 @@ document.getElementById('year').textContent = new Date().getFullYear();
       },
     },
     sudo: { run() { print(`${esc(firstName(user))} is not in the sudoers file. This incident will be reported.`, 'err'); } },
-    date: { desc: 'current date & time', run() { print(esc(new Date().toString())); } },
-    echo: { run(args) { print(esc(args.join(' '))); } },
+    date: {
+      desc: 'current date & time (from the server, not your computer)',
+      async run() {
+        const t = performance.now();
+        const { now } = await auth.api('/api/term/time');
+        const d = new Date(now + (performance.now() - t) / 2); // half of the way there and back
+        print(`<span class="hi">${esc(d.toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'long' }))}</span>\n<span class="dim">UTC  ${esc(d.toISOString().replace('T', ' ').slice(0, 19))} · server time</span>`);
+      },
+    },
+    ifconfig: { run: () => COMMANDS.ip.run() },
+    netcat: { run: args => COMMANDS.nc.run(args) },
+    chat: { run: () => supportChat() },
+    echo: {
+      desc: 'print, or save to a file: echo hi > a.txt (>> adds a line)', files: true,
+      async run(args, raw) {
+        const m = raw.match(/^(.*?)\s*(>>?)\s*("[^"]+"|'[^']+'|[^\s>]+)\s*$/);
+        const text = t => words(t).join(' ');
+        if (!m) return print(bdi(text(raw)));
+        const path = resolve(words(m[3])[0]), f = node(path);
+        try { await saveFs({ op: 'write', path, body: (m[2] === '>>' && f && !f.dir ? f.body.replace(/([^\n])$/, '$1\n') : '') + text(m[1]) + '\n' }); } catch (err) { fail('echo', m[3], esc(err.message)); }
+      },
+    },
+    edit: { files: true, run: args => FILES.nano.run(args) },
+    vim: { files: true, run(args) { print('opening nano instead. this way you can also exit 😉', 'dim'); return FILES.nano.run(args); } },
+    vi: { files: true, run: args => COMMANDS.vim.run(args) },
     contact: { desc: 'jump to the contact form (already filled in)', run() { document.getElementById('contact').scrollIntoView(); } },
     clear: { desc: 'clear the screen', run() { [...body.querySelectorAll('.ln')].forEach(l => l.remove()); } },
     logout: { desc: 'sign out', run() { auth.logout(); } },
@@ -821,14 +1370,19 @@ document.getElementById('year').textContent = new Date().getFullYear();
 
   async function execute(line) {
     print(`${prompt()} ${esc(line)}`);
+    line = line.replace(/^(\s*cd)(\.\.|~|\/)/, '$1 $2'); // "cd.." works too
     const [cmd, ...args] = line.trim().split(/\s+/);
+    const raw = line.trim().slice(cmd.length).trim();
     if (!cmd) return;
     history.push(line);
     hIndex = history.length;
     const c = COMMANDS[cmd.toLowerCase()];
     if (!c) return print(`command not found: ${esc(cmd)} — try "help"`, 'err');
     input.disabled = true;
-    try { await c.run(args); } finally { input.disabled = false; input.focus({ preventScroll: true }); }
+    try {
+      if (c.files && !fs) await loadFs();
+      await c.run(c.files ? words(raw) : args, raw);
+    } catch (err) { print(esc(err.message || 'something went wrong'), 'err'); } finally { if (input) { input.disabled = false; if (!mode) input.parentElement.querySelector('.ps').innerHTML = prompt(); input.focus({ preventScroll: true }); } }
   }
 
   function unlockTerminal() {
@@ -840,18 +1394,42 @@ document.getElementById('year').textContent = new Date().getFullYear();
     const row = document.createElement('div');
     row.className = 'term-input';
     row.innerHTML = `<span class="ps">${prompt()}</span><input aria-label="terminal input" autocomplete="off" spellcheck="false">`;
+    statusEl = document.createElement('div');
+    statusEl.className = 'term-status';
+    body.appendChild(statusEl);
     body.appendChild(row);
     input = row.querySelector('input');
     print(`Welcome back, <span class="hi">${esc(firstName(user))}</span>. Last login: ${esc(new Date().toLocaleString())}`);
     print('Type <span class="hi">help</span> to see what you can do here.', 'dim');
-    body.onclick = () => input.focus({ preventScroll: true });
+    print('New: <span class="hi">nc</span> to another member, your own files with <span class="hi">nano</span>, and <span class="hi">support</span> right here.', 'dim');
+    // Clicking focuses the input, but not while text is being selected (to copy an address).
+    body.onclick = () => { if (input && String(getSelection()) === '') input.focus({ preventScroll: true }); };
     input.onkeydown = e => {
+      if (mode) {
+        if (e.key === 'Enter' && !e.isComposing) { const v = input.value; input.value = ''; mode.onLine(v); }
+        else if (e.ctrlKey && (e.code === 'KeyD' || (e.code === 'KeyC' && String(getSelection()) === '' && input.selectionStart === input.selectionEnd))) { e.preventDefault(); input.value = ''; mode.onBreak(); }
+        else if (e.key === 'Tab') e.preventDefault();
+        return;
+      }
       if (e.key === 'Enter') { const v = input.value; input.value = ''; execute(v); }
       else if (e.key === 'ArrowUp') { if (hIndex > 0) input.value = history[--hIndex]; e.preventDefault(); }
       else if (e.key === 'ArrowDown') { hIndex = Math.min(history.length, hIndex + 1); input.value = history[hIndex] || ''; e.preventDefault(); }
       else if (e.key === 'Tab') {
         e.preventDefault();
-        const match = Object.keys(COMMANDS).filter(k => k.startsWith(input.value.trim()));
+        const arg = input.value.match(/^(\s*\S+\s+(?:.*\s)?)(\S*)$/);
+        if (arg) { // a file name
+          const c = COMMANDS[arg[1].trim().split(/\s+/)[0]];
+          if (!c || !c.files) return;
+          if (!fs) { loadFs().catch(() => {}); return; }
+          const cut = arg[2].lastIndexOf('/') + 1, dir = arg[2].slice(0, cut), start = arg[2].slice(cut);
+          const found = children(resolve(dir)).filter(f => base(f.path).startsWith(start));
+          if (found.length > 1) print(found.map(nameOf).join('   '));
+          let same = found.length ? base(found[0].path) : '';
+          found.forEach(f => { while (!base(f.path).startsWith(same)) same = same.slice(0, -1); });
+          if (same.length > start.length && !/\s/.test(same)) input.value = arg[1] + dir + same + (found.length === 1 ? (found[0].dir ? '/' : ' ') : '');
+          return;
+        }
+        const match = Object.keys(COMMANDS).filter(k => COMMANDS[k].desc && k.startsWith(input.value.trim()));
         if (match.length === 1) input.value = match[0] + ' ';
         else if (match.length > 1) print(match.join('  '), 'dim');
       }
@@ -859,6 +1437,9 @@ document.getElementById('year').textContent = new Date().getFullYear();
   }
 
   function lockTerminal() {
+    if (closeNano) closeNano();
+    fs = null; cwd = '/';
+    if (mode) mode.onBreak();
     term.classList.add('term-locked');
     document.getElementById('term-lock').hidden = false;
     document.getElementById('term-title').textContent = 'guest@reem.bi: ~';

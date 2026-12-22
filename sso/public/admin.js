@@ -121,7 +121,7 @@
     { id: 'pay', label: 'תשלומים', icon: 'card', render: renderPay },
     { id: 'email', label: 'מיילים', icon: 'mail', render: renderEmail },
     { id: 'sites', label: 'אתרים', icon: 'globe', render: renderSites },
-    { id: 'wall', label: 'קיר', icon: 'chat', render: renderWall },
+    { id: 'wall', label: 'טרמינל', icon: 'chat', render: renderTerminal },
     { id: 'chat', label: 'צ׳אט', icon: 'headset', render: renderChat, when: () => !!(state.stats && state.stats.chat_url) },
   ];
   const visibleTabs = () => TABS.filter(t => !t.when || t.when());
@@ -2154,6 +2154,18 @@
   const SOURCE = { link: 'קישור', code: 'קוד', coupon: 'קופון' };
   const affPath = (site, rest = '') => `/api/admin/sites/${encodeURIComponent(site.id)}/affiliates${rest}`;
 
+  // What the site shows (affiliate.js DISPLAY): two screens, each with its own choices.
+  const AFF_SCREENS = [['join', 'לפני ההצטרפות'], ['mine', 'המסך של השותף']];
+  const AFF_GETS = [
+    ['partner', 'מה השותף מקבל על כל חבר', 'מה השותף מקבל'],
+    ['friend', 'מה החבר שמצטרף מקבל', 'מה החבר מקבל'],
+    ['when', 'מתי כל אחד מקבל', 'מתי'],
+  ];
+  const AFF_SHOW = {
+    join: AFF_GETS,
+    mine: [...AFF_GETS, ['code', 'הקוד, ליד הקישור', 'קוד'], ['stats', 'כמה הצטרפו דרכו', 'כמה הצטרפו'], ['paid', 'כמה מהם שילמו', 'כמה שילמו']],
+  };
+
   async function sitePartners(body, site) {
     if (!sv.aff) sv.aff = await api(affPath(site));
     const d = sv.aff;
@@ -2175,7 +2187,9 @@
         <dl class="kv compact">
           <dt>מצב</dt><dd>${s.enabled ? '<span class="badge green">פעילה</span>' : '<span class="badge">כבויה</span>'} ${s.self_join ? '· משתמשים מצטרפים בעצמם' : '· רק המנהל מוסיף שותפים'}</dd>
           <dt>המצטרף מקבל</dt><dd>${s.referee_type === 'none' ? 'כלום (רק שיוך)' : esc(s.label)}</dd>
+          <dt>תוקף</dt><dd>20 יום מהלחיצה על הקישור: להירשם, ולנצל את ההנחה פעם אחת. באתר היא מוחלת לבד</dd>
           <dt>השותף מקבל</dt><dd>${Object.keys(s.partner_features).length ? esc(featText(s.partner_features)) + (s.reward_on === 'paid' ? ', כשהמצטרף משלם' : ', כשהמצטרף נרשם') : 'כלום (רק מעקב)'}</dd>
+          <dt>מוצג באתר</dt><dd>${AFF_SCREENS.map(([k, label]) => `${label}: ${esc(AFF_SHOW[k].filter(([f]) => s.display[k][f]).map(x => x[2]).join(', ') || 'רק הבסיס')}`).join('<br>')}</dd>
         </dl>
       </section>
       <div class="seg" style="margin-bottom:12px">
@@ -2256,6 +2270,7 @@
       type: s.referee_type, plans: [...s.referee_plan_ids], on: s.reward_on, enabled: s.enabled, self_join: s.self_join,
       value: s.referee_value, months: s.referee_months, rf: Object.keys(s.referee_features).length ? JSON.stringify(s.referee_features) : '',
       label: s.referee_label, pf: Object.keys(s.partner_features).length ? JSON.stringify(s.partner_features) : '',
+      display: JSON.parse(JSON.stringify(s.display)),
     };
     const type = REFEREE.find(t => t.id === st.type) || REFEREE[0];
     const choices = type.one ? d0.plans.filter(p => p.id !== site.default_plan) : d0.plans.filter(p => p.price > 0);
@@ -2283,10 +2298,23 @@
         <label style="margin-top:14px">השותף מקבל על כל מצטרף (JSON) <span class="hint">(ריק = רק מעקב)</span></label>
         <textarea name="pf" class="json" rows="2" dir="ltr" placeholder='{"minutes": 300}'>${esc(st.pf)}</textarea>
         <div class="seg" style="margin-top:8px"><button type="button" data-ro="signup" aria-pressed="${st.on === 'signup'}">כשהמצטרף נרשם</button><button type="button" data-ro="paid" aria-pressed="${st.on === 'paid'}">כשהמצטרף משלם</button></div>
+        <div class="sec-title" style="margin-top:20px">מה רואים באתר</div>
+        ${AFF_SCREENS.map(([k, label]) => `<fieldset style="border:1px solid var(--border);border-radius:12px;padding:4px 14px 14px;margin:10px 0 0">
+          <legend style="font-weight:700;padding:0 6px">${label}</legend>
+          <div class="hint" style="margin-top:0">${k === 'join' ? 'הכרטיס עם כפתור ההצטרפות. מופיע רק כש"משתמשים מצטרפים בעצמם" דלוק.' : 'אחרי שהצטרפו. הקישור האישי מוצג תמיד.'}</div>
+          ${AFF_SHOW[k].map(([f, t]) => `<label class="switch-row"><span class="txt">${t}</span><span class="switch"><input type="checkbox" data-show="${k}.${f}" ${st.display[k][f] ? 'checked' : ''}><span></span></span></label>`).join('')}
+          <label>כותרת <span class="hint">(ריק = הכותרת הרגילה)</span></label><input data-show="${k}.title" maxlength="60" value="${esc(st.display[k].title)}">
+          <label>טקסט נוסף <span class="hint">(לא חובה)</span></label><textarea data-show="${k}.text" rows="2" maxlength="300">${esc(st.display[k].text)}</textarea>
+        </fieldset>`).join('')}
         <div class="sheet-actions"><button class="btn btn-primary" type="submit">שמירה</button></div>
       </form>`);
     const form = $('#af-set', d);
     const keep = () => Object.assign(st, {
+      display: $$('[data-show]', form).reduce((o, x) => {
+        const [k, f] = x.dataset.show.split('.');
+        o[k][f] = x.type === 'checkbox' ? x.checked : x.value;
+        return o;
+      }, { join: {}, mine: {} }),
       enabled: form.enabled.checked, self_join: form.self_join.checked, pf: form.pf.value,
       ...(form.value ? { value: form.value.value } : {}), ...(form.months ? { months: form.months.value } : {}),
       ...(form.rf ? { rf: form.rf.value } : {}), ...(form.label ? { label: form.label.value } : {}),
@@ -2307,7 +2335,7 @@
         enabled: st.enabled, self_join: st.self_join, referee_type: st.type,
         referee_value: type.value ? st.value : 0, referee_months: type.months ? st.months : 0, referee_plan_ids: st.plans,
         referee_features: type.id === 'bonus' ? st.rf : '{}', referee_label: type.id === 'none' ? '' : st.label,
-        partner_features: st.pf, reward_on: st.on,
+        partner_features: st.pf, reward_on: st.on, display: st.display,
       }, 'PUT'), 'ההגדרות נשמרו ✓');
       if (r) { sv.aff = r; sv.affForm = null; closeDrawer(true); sitePartners(body, site); }
     };
@@ -2993,27 +3021,69 @@
     $('#pd-another').onclick = () => newPayDrawer();
   }
 
-  // ================================================================ wall
+  // ================================================================ the members terminal: reports, wall, netcat, users
 
-  async function renderWall(view) {
-    const { messages } = await api('/api/admin/wall');
+  const term = { view: 'reports', q: '' };
+
+  async function renderTerminal(view, fresh) {
+    const d = fresh || await api('/api/admin/terminal');
+    const open = d.reports.filter(r => r.status === 'open');
+    const q = term.q.trim().toLowerCase();
+    const hit = (...v) => !q || v.some(x => String(x || '').toLowerCase().includes(q));
+    const again = r => { if (r) renderTerminal(view, r); };
+    const nm = (name, email) => esc(name || (email || '').split('@')[0] || 'משתמש שנמחק');
+    const blockBtn = (uid, blocked) => `<button class="btn btn-outline btn-sm" data-block="${esc(uid)}" data-on="${blocked ? 1 : ''}">${blocked ? 'ביטול חסימה' : 'חסימה'}</button>`;
+    const blockedTag = b => (b ? ' <span class="badge red">חסום</span>' : '');
+    const who = (uid, name, email, ip) => `<button class="link-btn" data-user="${esc(uid)}">${nm(name, email)}</button>${ip ? ` · <span class="mono ltr">${esc(ip)}</span>` : ''}`;
+    const row = (text, sub, btns) => `<li style="flex-wrap:wrap"><div class="grow" style="min-width:200px"><div style="white-space:normal;overflow-wrap:anywhere" dir="auto">${text}</div><div class="s" style="white-space:normal">${sub}</div></div><div class="row" style="gap:6px">${btns}</div></li>`;
+    const list = (items, empty) => (items.length ? `<ul class="row-list">${items.join('')}</ul>` : `<div class="empty">${q ? 'לא נמצא' : empty}</div>`);
+    const del = (kind, id) => `<button class="icon-btn" data-del="${kind}/${id}" aria-label="מחיקת ההודעה" title="מחיקה">${icon('trash', 'sm')}</button>`;
+
+    const views = {
+      reports: () => `<section class="panel">${list(d.reports.filter(r => hit(r.message, r.offender_name, r.offender_email, r.offender_ip, r.reporter_name, r.reporter_email, r.reason)).map(r => row(
+        `${r.status === 'open' ? '<span class="badge red">פתוח</span>' : '<span class="badge">טופל</span>'} ${esc(r.message)}`,
+        `${r.kind === 'wall' ? 'קיר' : 'netcat'} · כתב/ה ${who(r.offender_id, r.offender_name, r.offender_email, r.offender_ip)}${blockedTag(r.offender_blocked)} · דיווח/ה ${who(r.reporter_id, r.reporter_name, r.reporter_email)} · ${ago(r.created_at)}${r.reason ? `<br>סיבה: <b>${esc(r.reason)}</b>` : ''}${r.still_there ? '' : '<br>ההודעה כבר נמחקה'}`,
+        `${r.still_there ? `<button class="btn btn-danger btn-sm" data-del="${r.kind}/${r.target_id}">מחיקת ההודעה</button>` : ''}${blockBtn(r.offender_id, r.offender_blocked)}<button class="btn btn-ghost btn-sm" data-report="${r.id}" data-to="${r.status === 'open' ? 'closed' : 'open'}">${r.status === 'open' ? 'סימון כטופל' : 'פתיחה מחדש'}</button>`)), 'אין דיווחים 🎉')}</section>`,
+      wall: () => `<section class="panel">${list(d.wall.filter(m => hit(m.message, m.name, m.email, m.ip)).map(m => row(esc(m.message),
+        `${who(m.user_id, m.name, m.email, m.ip)}${blockedTag(m.blocked)} · ${esc(siteName(m.site_id))} · ${ago(m.created_at)} · w${m.id}`, blockBtn(m.user_id, m.blocked) + del('wall', m.id))), 'אין הודעות')}</section>`,
+      nc: () => {
+        const by = new Map();
+        for (const m of d.messages) { if (!by.has(m.session_id)) by.set(m.session_id, []); by.get(m.session_id).push(m); }
+        const out = [...by].filter(([id, ms]) => ms.some(m => hit(m.body, m.name, m.email, m.ip)) || d.peers.some(p => p.session_id === id && hit(p.name, p.email, p.ip))).map(([id, ms]) => `
+          <section class="panel">
+            <h2 style="flex-wrap:wrap">${d.peers.filter(p => p.session_id === id).map(p => nm(p.name, p.email)).join(' ↔ ')} <span class="hint">פורט ${ms[0].port} · ${ago(ms[0].created_at)}</span></h2>
+            ${list(ms.slice().reverse().map(m => row(esc(m.body), `${who(m.user_id, m.name, m.email, m.ip)}${blockedTag(m.blocked)} · ${ago(m.created_at)} · n${m.id}`, blockBtn(m.user_id, m.blocked) + del('nc', m.id))), '')}
+          </section>`).join('');
+        return `${out || `<section class="panel"><div class="empty">${q ? 'לא נמצא' : 'עוד אין שיחות netcat'}</div></section>`}<p class="hint">500 ההודעות האחרונות. הודעות נמחקות לבד אחרי ${d.keep_days} יום.</p>`;
+      },
+      users: () => `<section class="panel">${list(d.users.filter(u => hit(u.name, u.email, u.ip)).map(u => row(`${nm(u.name, u.email)}${blockedTag(u.blocked_at)}`,
+        `<span class="mono ltr">${esc(u.ip)}</span> · <span class="ltr">${esc(u.email)}</span>${u.reports ? ` · ${u.reports} דיווחים עליו` : ''}${u.blocked_reason ? `<br>סיבת החסימה: ${esc(u.blocked_reason)}` : ''}${u.ip_changed_at ? `<br>הכתובת הוחלפה ${ago(u.ip_changed_at)} (${esc(u.ip_changed_by)})` : ''}`,
+        `<button class="btn btn-outline btn-sm" data-ip="${esc(u.user_id)}" data-now="${esc(u.ip)}">החלפת IP</button>${blockBtn(u.user_id, u.blocked_at)}<button class="icon-btn" data-user="${esc(u.user_id)}" aria-label="דף המשתמש" title="דף המשתמש">${icon('user', 'sm')}</button>`)), 'עוד אף אחד לא השתמש בטרמינל')}</section>`,
+    };
+    const tab = (id, label) => `<button type="button" data-view="${id}" aria-pressed="${term.view === id}">${label}</button>`;
     view.innerHTML = `
-      <div class="page-head"><div><h1>קיר הודעות</h1><div class="sub">מה שחברים כתבו בטרמינל באתר הראשי</div></div></div>
-      <section class="panel">
-        ${messages.length ? `<ul class="row-list">${messages.map(m => `
-          <li>
-            <div class="grow">
-              <div style="white-space:normal">${esc(m.message)}</div>
-              <div class="s">${esc(m.name)} · <span class="ltr">${esc(m.email)}</span> · ${esc(siteName(m.site_id))} · ${ago(m.created_at)}</div>
-            </div>
-            <button class="icon-btn" data-del="${m.id}" aria-label="מחיקה">${icon('trash', 'sm')}</button>
-          </li>`).join('')}</ul>` : '<div class="empty">אין הודעות</div>'}
-      </section>`;
-    $$('[data-del]', view).forEach(b => {
+      <div class="page-head"><div><h1>טרמינל החברים</h1><div class="sub">הקיר, ה-netcat והדיווחים מהאתר הראשי. על כל דיווח נשלח אליך מייל</div></div></div>
+      <div class="seg wrap" style="margin-bottom:12px">${tab('reports', `דיווחים${open.length ? ` (${open.length})` : ''}`)}${tab('wall', 'קיר')}${tab('nc', 'netcat')}${tab('users', 'משתמשים וכתובות')}</div>
+      <label class="search" style="margin-bottom:12px">${icon('search')}<input type="search" id="tm-q" placeholder="חיפוש שם, מייל, IP או טקסט…" value="${esc(term.q)}"></label>
+      ${views[term.view]()}`;
+
+    $$('[data-view]', view).forEach(b => { b.onclick = () => { term.view = b.dataset.view; renderTerminal(view, d); }; });
+    $('#tm-q', view).oninput = debounce(e => { term.q = e.target.value; renderTerminal(view, d); const f = $('#tm-q', view); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250);
+    $$('[data-user]', view).forEach(b => { b.onclick = () => openUser(b.dataset.user); });
+    $$('[data-del]', view).forEach(b => { b.onclick = async () => { if (confirm('למחוק את ההודעה? היא תיעלם לכולם.')) again(await act(b, () => api('/api/admin/terminal/' + b.dataset.del, null, 'DELETE'), 'נמחקה')); }; });
+    $$('[data-report]', view).forEach(b => { b.onclick = async () => again(await act(b, () => api('/api/admin/terminal/reports/' + b.dataset.report, { status: b.dataset.to }), 'נשמר ✓')); });
+    const user = (b, uid, body, ok) => act(b, () => api('/api/admin/terminal/users/' + encodeURIComponent(uid), body), ok);
+    $$('[data-block]', view).forEach(b => {
       b.onclick = async () => {
-        if (!confirm('למחוק את ההודעה?')) return;
-        const r = await act(b, () => api('/api/admin/wall/' + b.dataset.del, null, 'DELETE'), 'נמחקה');
-        if (r) renderWall(view);
+        if (b.dataset.on) return again(await user(b, b.dataset.block, { action: 'unblock' }, 'החסימה בוטלה'));
+        const reason = prompt('לחסום את המשתמש מהקיר ומה-netcat?\nהוא יתנתק מיד, ועדיין יוכל לפנות לתמיכה.\n\nסיבה (לא חובה, המשתמש יראה אותה):', '');
+        if (reason !== null) again(await user(b, b.dataset.block, { action: 'block', reason }, 'נחסם'));
+      };
+    });
+    $$('[data-ip]', view).forEach(b => {
+      b.onclick = async () => {
+        const ip = prompt(`כתובת חדשה במקום ${b.dataset.now}.\nריק = אקראית. כתובת מסוימת חייבת להתחיל ב-10, למשל 10.13.37.1`, '');
+        if (ip !== null) again(await user(b, b.dataset.ip, { action: 'ip', ip: ip.trim() }, 'הכתובת הוחלפה ✓'));
       };
     });
   }
