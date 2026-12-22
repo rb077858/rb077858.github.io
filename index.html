@@ -484,10 +484,10 @@ gtag('config', 'G-1068F5609K');
     <h2>Members terminal</h2>
     <p class="section-lead">A little corner of the site that only signed-in members can use — run commands, leave your mark on the wall, open a netcat to another member, keep a few text files, and bend the Matrix to your will.</p>
     <div class="terminal term-locked" id="terminal">
-      <div class="term-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span id="term-title">guest@reem.bi: ~</span><button class="term-brk" type="button" id="term-brk" title="Ctrl+C" hidden>^C exit</button></div>
+      <div class="term-bar"><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span id="term-title"><!--email_off-->guest@reem.bi: ~<!--/email_off--></span><button class="term-brk" type="button" id="term-brk" title="Ctrl+C" hidden>^C exit</button></div>
       <div class="term-body" id="term-body" aria-live="polite">
         <div class="ln dim">Last login: never · tty1</div>
-        <div class="ln"><span class="hi">guest@reem.bi</span>:~$ whoami</div>
+        <div class="ln"><span class="hi"><!--email_off-->guest@reem.bi<!--/email_off--></span>:~$ whoami</div>
         <div class="ln err">permission denied: members only</div>
         <div class="ln"><span class="hi">guest@reem.bi</span>:~$ wall</div>
         <div class="ln">▓▓▓▓▓▓▓▓▓▓ ▓▓▓▓▓ ▓▓▓▓▓▓▓▓▓▓▓▓▓</div>
@@ -928,7 +928,7 @@ document.getElementById('year').textContent = new Date().getFullYear();
         const { reports } = await sudo('reports');
         if (!reports.length) return nobody('no open reports. all quiet.');
         reports.forEach(r => print(`<span class="err">[r${r.id}]</span> ${r.kind === 'wall' ? 'w' : 'n'}${r.target_id} <span class="dim">${esc(r.offender || '?')} · ${when(r.created_at)}</span>\n  ${bdi(r.message)}\n  <span class="dim">by ${esc(r.reporter || '?')}: ${bdi(r.reason || 'no reason')}</span>`));
-        print('block &lt;email&gt; · del &lt;w12|n34&gt; · done &lt;r1&gt;', 'dim');
+        print('block &lt;email&gt; · del &lt;w12|n34&gt; the message · done &lt;r1&gt; handled · del &lt;r1&gt; the report', 'dim');
       },
     },
     done: { desc: 'close a report: done r3', async run([id]) { if (!id) return usage('done <r3>'); await sudo('done', { id }); print('✓ closed'); } },
@@ -939,7 +939,14 @@ document.getElementById('year').textContent = new Date().getFullYear();
         messages.forEach(m => print(`<span class="dim">[n${m.id}] ${when(m.created_at)} :${m.port || '?'}</span> <span class="hi">${bdi(m.name || m.ip)}</span> ${bdi(m.body)}`));
       },
     },
-    del: { desc: 'delete a message: del w12 · del n34', async run([id]) { if (!id) return usage('del <w12|n34>'); await sudo('del', { id }); print(`✓ ${esc(id)} is gone, from their screens too`); } },
+    del: {
+      desc: 'del w12 (wall) · del n34 (netcat) · del -r n34 (that whole netcat) · del r5 (a report)', async run(args) {
+        const [flags, [id]] = split(args), all = /r/i.test(flags);
+        if (!id) return usage('del <w12|n34|r5> · del -r <n34>');
+        await sudo('del', { id, all });
+        print(`✓ ${/^r/i.test(id) ? 'report ' + esc(id) + ' is gone' : `${all ? 'the whole conversation' : esc(id)} is gone, from their screens too`}`);
+      },
+    },
     block: {
       desc: 'block a member: block 10.1.2.3 spam', async run([who, ...reason]) {
         if (!who) return usage('block <ip|email> [reason]');
@@ -1031,6 +1038,7 @@ document.getElementById('year').textContent = new Date().getFullYear();
         over(`${who(d)} ${d.why === 'reset' ? 'was disconnected' : 'closed the connection'}`);
       } else if (d.t === 'kick') {
         net.down = () => {};
+        if (d.reason === 'deleted') return finish('the admin deleted this conversation.');
         over(d.reason === 'blocked' ? 'you were blocked from the network. type "support" (after Enter) to talk to us.'
           : d.reason === 'ip' ? `your address changed to <span class="hi">${esc(d.ip)}</span>, so the connection dropped.` : 'connection reset');
       } else if (d.t === 'err') {

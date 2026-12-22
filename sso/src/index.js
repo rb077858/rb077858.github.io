@@ -1382,6 +1382,8 @@ function route(method, path) {
   if ((p = m(/^\/api\/admin\/terminal\/users\/([^/]+)$/)) && method === 'POST') return (r, e) => terminal.adminUser(r, e, H, p[0]);
   if ((p = m(/^\/api\/admin\/terminal\/(wall|nc)\/(\d+)$/)) && method === 'DELETE') return (r, e) => terminal.adminDeleteMessage(r, e, H, p[0], p[1]);
   if ((p = m(/^\/api\/admin\/terminal\/reports\/(\d+)$/)) && method === 'POST') return (r, e) => terminal.adminReport(r, e, H, p[0]);
+  if ((p = m(/^\/api\/admin\/terminal\/reports\/(\d+)$/)) && method === 'DELETE') return (r, e) => terminal.adminDeleteReport(r, e, H, p[0]);
+  if ((p = m(/^\/api\/admin\/terminal\/sessions\/([\w-]+)$/)) && method === 'DELETE') return (r, e) => terminal.adminDeleteSession(r, e, H, p[0]);
   if ((p = m(/^\/api\/admin\/wall\/(\d+)$/)) && method === 'DELETE') return (r, e) => adminDeleteWall(r, e, p[0]);
   return null;
 }

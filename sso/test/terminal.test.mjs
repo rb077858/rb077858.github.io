@@ -216,6 +216,27 @@ test('files: folders, writing, moving, deleting, private, and a small quota', as
   assert.deepEqual(r.data.files.map(f => f.path), ['/f0', '/f1', '/f2']);
 });
 
+test('the admin deletes a report, and a whole netcat while it is going on', async () => {
+  const e = await nc('dana'), y = await nc('yoni');
+  y.send({ t: 'listen', port: 77 }); await y.next('listening');
+  e.send({ t: 'connect', ip: await ip('yoni'), port: 77 }); await e.next('open');
+  e.send({ t: 'msg', text: 'to be deleted', cid: 'a' });
+  const m = await y.next('msg');
+  assert.equal((await site('yoni', '/api/term/report', { target: 'n' + m.id })).status, 200);
+  let d = (await admin('/api/admin/terminal')).data;
+  const sess = d.messages.find(x => x.id === m.id).session_id, rep = d.reports.find(x => x.target_id === m.id && x.kind === 'nc');
+  const open = await mf.dispatchFetch(BASE + '/api/admin/terminal/sessions/' + sess, { method: 'DELETE', headers: { authorization: 'Bearer site-dana', origin: BASE } });
+  assert.equal(open.status, 401, 'only the admin');
+  d = (await admin('/api/admin/terminal/sessions/' + sess, null, 'DELETE')).data;
+  assert.equal(d.messages.filter(x => x.session_id === sess).length, 0);
+  assert.equal(d.peers.filter(x => x.session_id === sess).length, 0);
+  assert.equal(d.reports.find(x => x.id === rep.id).status, 'closed', 'the report stays, handled');
+  assert.equal((await e.next('kick')).reason, 'deleted');
+  assert.equal((await y.next('kick')).reason, 'deleted');
+  d = (await admin('/api/admin/terminal/reports/' + rep.id, null, 'DELETE')).data;
+  assert.ok(!d.reports.some(x => x.id === rep.id));
+});
+
 test('admin in the terminal: password, only admins, and the root token is needed for every command', async () => {
   const enc = b => Buffer.from(b).toString('base64url');
   const salt = crypto.randomBytes(16), pass = 'Correct-horse-9';
@@ -256,6 +277,8 @@ test('admin in the terminal: password, only admins, and the root token is needed
   const w = await db.prepare("SELECT id FROM wall WHERE message = 'delete me'").first();
   assert.equal((await root('del', { id: 'w' + w.id })).status, 200);
   assert.equal((await root('del', { id: 'w' + w.id })).status, 404);
+  assert.equal((await root('del', { id: 'r999' })).status, 404);
+  assert.equal((await root('del', { id: 'n99999', all: true })).status, 404);
   for (const op of ['users', 'reports', 'log', 'stats']) assert.equal((await root(op)).status, 200, op);
   assert.equal((await root('exit')).status, 200);
   assert.equal((await root('who')).status, 401, 'over');

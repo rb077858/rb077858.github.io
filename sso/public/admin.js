@@ -3043,7 +3043,7 @@
       reports: () => `<section class="panel">${list(d.reports.filter(r => hit(r.message, r.offender_name, r.offender_email, r.offender_ip, r.reporter_name, r.reporter_email, r.reason)).map(r => row(
         `${r.status === 'open' ? '<span class="badge red">פתוח</span>' : '<span class="badge">טופל</span>'} ${esc(r.message)}`,
         `${r.kind === 'wall' ? 'קיר' : 'netcat'} · כתב/ה ${who(r.offender_id, r.offender_name, r.offender_email, r.offender_ip)}${blockedTag(r.offender_blocked)} · דיווח/ה ${who(r.reporter_id, r.reporter_name, r.reporter_email)} · ${ago(r.created_at)}${r.reason ? `<br>סיבה: <b>${esc(r.reason)}</b>` : ''}${r.still_there ? '' : '<br>ההודעה כבר נמחקה'}`,
-        `${r.still_there ? `<button class="btn btn-danger btn-sm" data-del="${r.kind}/${r.target_id}">מחיקת ההודעה</button>` : ''}${blockBtn(r.offender_id, r.offender_blocked)}<button class="btn btn-ghost btn-sm" data-report="${r.id}" data-to="${r.status === 'open' ? 'closed' : 'open'}">${r.status === 'open' ? 'סימון כטופל' : 'פתיחה מחדש'}</button>`)), 'אין דיווחים 🎉')}</section>`,
+        `${r.still_there ? `<button class="btn btn-danger btn-sm" data-del="${r.kind}/${r.target_id}">מחיקת ההודעה</button>` : ''}${blockBtn(r.offender_id, r.offender_blocked)}<button class="btn btn-ghost btn-sm" data-report="${r.id}" data-to="${r.status === 'open' ? 'closed' : 'open'}">${r.status === 'open' ? 'סימון כטופל' : 'פתיחה מחדש'}</button><button class="icon-btn" data-delreport="${r.id}" aria-label="מחיקת הדיווח" title="מחיקת הדיווח">${icon('trash', 'sm')}</button>`)), 'אין דיווחים 🎉')}</section>`,
       wall: () => `<section class="panel">${list(d.wall.filter(m => hit(m.message, m.name, m.email, m.ip)).map(m => row(esc(m.message),
         `${who(m.user_id, m.name, m.email, m.ip)}${blockedTag(m.blocked)} · ${esc(siteName(m.site_id))} · ${ago(m.created_at)} · w${m.id}`, blockBtn(m.user_id, m.blocked) + del('wall', m.id))), 'אין הודעות')}</section>`,
       nc: () => {
@@ -3051,7 +3051,7 @@
         for (const m of d.messages) { if (!by.has(m.session_id)) by.set(m.session_id, []); by.get(m.session_id).push(m); }
         const out = [...by].filter(([id, ms]) => ms.some(m => hit(m.body, m.name, m.email, m.ip)) || d.peers.some(p => p.session_id === id && hit(p.name, p.email, p.ip))).map(([id, ms]) => `
           <section class="panel">
-            <h2 style="flex-wrap:wrap">${d.peers.filter(p => p.session_id === id).map(p => nm(p.name, p.email)).join(' ↔ ')} <span class="hint">פורט ${ms[0].port} · ${ago(ms[0].created_at)}</span></h2>
+            <h2 style="flex-wrap:wrap">${d.peers.filter(p => p.session_id === id).map(p => nm(p.name, p.email)).join(' ↔ ')} <span class="hint">פורט ${ms[0].port} · ${ago(ms[0].created_at)}</span><button class="btn btn-outline btn-sm" style="margin-inline-start:auto" data-delsession="${esc(id)}">מחיקת כל השיחה</button></h2>
             ${list(ms.slice().reverse().map(m => row(esc(m.body), `${who(m.user_id, m.name, m.email, m.ip)}${blockedTag(m.blocked)} · ${ago(m.created_at)} · n${m.id}`, blockBtn(m.user_id, m.blocked) + del('nc', m.id))), '')}
           </section>`).join('');
         return `${out || `<section class="panel"><div class="empty">${q ? 'לא נמצא' : 'עוד אין שיחות netcat'}</div></section>`}<p class="hint">500 ההודעות האחרונות. הודעות נמחקות לבד אחרי ${d.keep_days} יום.</p>`;
@@ -3071,6 +3071,8 @@
     $('#tm-q', view).oninput = debounce(e => { term.q = e.target.value; renderTerminal(view, d); const f = $('#tm-q', view); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250);
     $$('[data-user]', view).forEach(b => { b.onclick = () => openUser(b.dataset.user); });
     $$('[data-del]', view).forEach(b => { b.onclick = async () => { if (confirm('למחוק את ההודעה? היא תיעלם לכולם.')) again(await act(b, () => api('/api/admin/terminal/' + b.dataset.del, null, 'DELETE'), 'נמחקה')); }; });
+    $$('[data-delreport]', view).forEach(b => { b.onclick = async () => { if (confirm('למחוק את הדיווח לצמיתות? ההודעה שדווחה לא נמחקת.')) again(await act(b, () => api('/api/admin/terminal/reports/' + b.dataset.delreport, null, 'DELETE'), 'הדיווח נמחק')); }; });
+    $$('[data-delsession]', view).forEach(b => { b.onclick = async () => { if (confirm('למחוק את כל השיחה לצמיתות? אם היא עדיין פתוחה, היא תתנתק ותימחק גם מהמסכים שלהם.')) again(await act(b, () => api('/api/admin/terminal/sessions/' + encodeURIComponent(b.dataset.delsession), null, 'DELETE'), 'השיחה נמחקה')); }; });
     $$('[data-report]', view).forEach(b => { b.onclick = async () => again(await act(b, () => api('/api/admin/terminal/reports/' + b.dataset.report, { status: b.dataset.to }), 'נשמר ✓')); });
     const user = (b, uid, body, ok) => act(b, () => api('/api/admin/terminal/users/' + encodeURIComponent(uid), body), ok);
     $$('[data-block]', view).forEach(b => {

@@ -1173,9 +1173,13 @@
     var el = shadow && shadow.querySelector('.body');
     if (el && bodyScroll.stick) el.scrollTop = el.scrollHeight;
   }
+  var drawnOpen = null; // what is on the page now: the window open or closed (null: nothing yet)
   function render(forceBottom) {
     if (S.attached) changed();
     if (!root || !S.settings) return;
+    // The page shows the chat: the closed widget in the corner stays still (drawing it again replays its animations).
+    if (S.attached && !S.open && drawnOpen === false) return;
+    drawnOpen = S.open;
     S.lang = pickLang();
     applyTheme();
     var dir = I18N[S.lang].dir;
@@ -1316,7 +1320,7 @@
       if (S.attached) { if (S.conv && S.conv.status === 'open') connect(); }
       else if (wantOpen) setOpen(true);
       else if (!S.conv && !sstore('reemchat_teased') && S.available) {
-        setTimeout(function () { if (!S.open) { S.teaser = true; sstore('reemchat_teased', '1'); render(); } }, 6000);
+        setTimeout(function () { if (!S.open && !S.attached) { S.teaser = true; sstore('reemchat_teased', '1'); render(); } }, 6000);
       }
       emit('ready');
     }).catch(function (e) { S.bootError = e.message || 'offline'; changed(); console.warn('[reem chat]', e.message); });
@@ -1348,6 +1352,7 @@
   }
   function attach(fn) {
     if (S.open) setOpen(false);
+    if (S.teaser) { S.teaser = false; render(); }
     S.attached = fn;
     if (S.bootError) { S.bootError = ''; load(); }
     if (S.conv && S.conv.status === 'open') { connect(); markRead(); }
@@ -1363,7 +1368,7 @@
       },
       end: endChat,
       rate: function (n) { rate(n, ''); },
-      detach: function () { if (S.attached === fn) S.attached = null; render(); },
+      detach: function () { if (S.attached === fn) { S.attached = null; S.unread = 0; } render(); },
     };
   }
 

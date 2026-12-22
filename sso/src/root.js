@@ -125,6 +125,18 @@ const OPS = {
   },
 
   async del(env, b) {
+    const rep = String(b.id || '').toLowerCase().match(/^r(\d{1,12})$/);
+    if (rep) {
+      if (!(await terminal.deleteReport(env, rep[1]))) throw new HttpError(404, 'not_found', `no such report: ${rep[0]}`);
+      return {};
+    }
+    if (b.all) {
+      const n = String(b.id || '').toLowerCase().match(/^n(\d{1,12})$/);
+      const row = n && await env.DB.prepare('SELECT session_id FROM nc_messages WHERE id = ?').bind(Number(n[1])).first();
+      if (!row) throw new HttpError(404, 'not_found', 'no such netcat message. any message of the conversation will do, e.g. del -r n34');
+      await terminal.deleteSession(env, row.session_id);
+      return {};
+    }
     const m = String(b.id || '').toLowerCase().match(/^([wn])(\d{1,12})$/);
     if (!m) throw new HttpError(400, 'bad_target', 'which message? e.g. del w12');
     if (!(await terminal.deleteMessage(env, m[1] === 'w' ? 'wall' : 'nc', m[2]))) throw new HttpError(404, 'not_found', `no such message: ${m[0]}`);

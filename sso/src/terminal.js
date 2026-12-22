@@ -258,6 +258,38 @@ export async function adminDeleteMessage(request, env, h, kind, id) {
   return json(await adminView(env));
 }
 
+/** Deletes a report itself. The message it is about stays. */
+export async function deleteReport(env, id) {
+  const r = await env.DB.prepare('DELETE FROM term_reports WHERE id = ?').bind(Number(id) || 0).run();
+  return r.meta.changes > 0;
+}
+
+/** Deletes a whole netcat conversation. If it is still going on, it is cut and wiped from the screens first. */
+export async function deleteSession(env, id) {
+  await hub(env, '/end', { sess: id });
+  const [, msgs, , row] = await env.DB.batch([
+    env.DB.prepare("UPDATE term_reports SET status = 'closed', closed_at = ? WHERE kind = 'nc' AND session_id = ? AND status = 'open'").bind(now(), id),
+    env.DB.prepare('DELETE FROM nc_messages WHERE session_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM nc_peers WHERE session_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM nc_sessions WHERE id = ?').bind(id),
+  ]);
+  return msgs.meta.changes > 0 || row.meta.changes > 0;
+}
+
+export async function adminDeleteReport(request, env, h, id) {
+  await h.requireAdmin(request, env);
+  await ensureTerminalSchema(env);
+  await deleteReport(env, id);
+  return json(await adminView(env));
+}
+
+export async function adminDeleteSession(request, env, h, id) {
+  await h.requireAdmin(request, env);
+  await ensureTerminalSchema(env);
+  await deleteSession(env, id);
+  return json(await adminView(env));
+}
+
 export async function adminReport(request, env, h, id) {
   await h.requireAdmin(request, env);
   await ensureTerminalSchema(env);

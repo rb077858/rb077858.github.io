@@ -50,6 +50,13 @@ export class NetHub extends DurableObject {
       for (const [ws] of this.members(b.sess)) this.send(ws, { t: 'del', id: b.id });
       return Response.json({ ok: true });
     }
+    if (url.pathname === '/end') { // the admin deleted the conversation
+      await this.queues.get(b.sess);
+      const them = this.members(b.sess);
+      for (const [ws] of them) this.send(ws, { t: 'kick', reason: 'deleted' });
+      for (const [ws] of them) { await this.leave(ws, 'reset'); try { ws.close(4003, 'deleted'); } catch { /* closed */ } }
+      return Response.json({ ok: true, n: them.length });
+    }
     if (url.pathname === '/who') {
       const people = new Map();
       for (const [, a] of this.all()) {
