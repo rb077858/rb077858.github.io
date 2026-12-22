@@ -100,7 +100,7 @@ export function assertNotBlocked(row) {
 
 const stub = env => env.NET.get(env.NET.idFromName('main'));
 
-async function hub(env, path, body) {
+export async function hub(env, path, body) {
   if (!env.NET) return null;
   try {
     const res = await stub(env).fetch('https://net' + path, { method: 'POST', body: JSON.stringify(body) });
@@ -211,6 +211,15 @@ export async function adminGet(request, env, h) {
   return json(await adminView(env));
 }
 
+export async function block(env, adminId, userId, reason) {
+  if (userId === adminId) throw new HttpError(400, 'self', 'אי אפשר לחסום את עצמך (you cannot block yourself)');
+  await ensureTermUser(env, userId);
+  await env.DB.prepare('UPDATE term_users SET blocked_at = ?, blocked_reason = ? WHERE user_id = ?').bind(now(), String(reason || '').replace(/\s+/g, ' ').trim().slice(0, 200), userId).run();
+  await hub(env, '/kick', { uid: userId, reason: 'blocked' });
+}
+
+export const unblock = (env, userId) => env.DB.prepare("UPDATE term_users SET blocked_at = NULL, blocked_reason = '' WHERE user_id = ?").bind(userId).run();
+
 /** POST { action: 'block' | 'unblock' | 'ip', reason, ip } */
 export async function adminUser(request, env, h, userId) {
   const admin = await h.requireAdmin(request, env);
@@ -218,12 +227,9 @@ export async function adminUser(request, env, h, userId) {
   const b = await readJson(request);
   await ensureTermUser(env, userId);
   if (b.action === 'block') {
-    if (userId === admin.id) throw new HttpError(400, 'self', 'אי אפשר לחסום את עצמך');
-    const reason = String(b.reason || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-    await env.DB.prepare('UPDATE term_users SET blocked_at = ?, blocked_reason = ? WHERE user_id = ?').bind(now(), reason, userId).run();
-    await hub(env, '/kick', { uid: userId, reason: 'blocked' });
+    await block(env, admin.id, userId, b.reason);
   } else if (b.action === 'unblock') {
-    await env.DB.prepare("UPDATE term_users SET blocked_at = NULL, blocked_reason = '' WHERE user_id = ?").bind(userId).run();
+    await unblock(env, userId);
   } else if (b.action === 'ip') {
     await changeIp(env, userId, { ip: b.ip, by: admin.email });
   } else throw new HttpError(400, 'bad_action', 'פעולה לא מוכרת');
@@ -233,16 +239,22 @@ export async function adminUser(request, env, h, userId) {
 const closeReports = (env, kind, id) => env.DB.prepare("UPDATE term_reports SET status = 'closed', closed_at = ? WHERE kind = ? AND target_id = ? AND status = 'open'").bind(now(), kind, Number(id));
 
 /** Deletes a message (a report's copy of it stays with the report). In an open netcat it disappears from the screens too. */
-export async function adminDeleteMessage(request, env, h, kind, id) {
-  await h.requireAdmin(request, env);
-  await ensureTerminalSchema(env);
+export async function deleteMessage(env, kind, id) {
   if (kind === 'wall') {
-    await env.DB.batch([env.DB.prepare('DELETE FROM wall WHERE id = ?').bind(Number(id)), closeReports(env, 'wall', id)]);
+    const [r] = await env.DB.batch([env.DB.prepare('DELETE FROM wall WHERE id = ?').bind(Number(id)), closeReports(env, 'wall', id)]);
+    return r.meta.changes > 0;
   } else {
     const m = await env.DB.prepare('SELECT session_id FROM nc_messages WHERE id = ?').bind(Number(id)).first();
     await env.DB.batch([env.DB.prepare('DELETE FROM nc_messages WHERE id = ?').bind(Number(id)), closeReports(env, 'nc', id)]);
     if (m) await hub(env, '/del', { sess: m.session_id, id: Number(id) });
+    return !!m;
   }
+}
+
+export async function adminDeleteMessage(request, env, h, kind, id) {
+  await h.requireAdmin(request, env);
+  await ensureTerminalSchema(env);
+  await deleteMessage(env, kind, id);
   return json(await adminView(env));
 }
 

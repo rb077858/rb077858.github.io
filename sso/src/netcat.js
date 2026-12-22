@@ -4,15 +4,16 @@
 //   { t: 'listen', port, keep }   nc -l <port>   (keep = -k: more than one can connect, a room)
 //   { t: 'connect', ip, port }    nc <ip> <port>
 //   { t: 'scan', ip }             nmap <ip>: the ports that listen there
+//   { t: 'here' }                just being in the terminal: who is online, and an admin's messages to everyone
 //   { t: 'msg', text, cid } · { t: 'close' }
 // Sockets hibernate: all the state of a connection is in its attachment, never only in memory.
-//   { uid, name, ip, state: 'idle' | 'listen' | 'open', port, keep, host, sess }
+//   { uid, name, ip, state: 'idle' | 'here' | 'listen' | 'open', port, keep, host, sess }
 import { DurableObject } from 'cloudflare:workers';
 import { randomToken, now } from './lib.js';
 
 const MAX_TEXT = 1000;
 const MAX_ROOM = 10;
-const MAX_SOCKETS = 5; // per user (tabs)
+const MAX_SOCKETS = 10; // per user (tabs)
 const TICKET_MS = 60000;
 
 export class NetHub extends DurableObject {
@@ -36,7 +37,8 @@ export class NetHub extends DurableObject {
     }
     if (url.pathname === '/kick') {
       for (const [k, v] of await this.ctx.storage.list({ prefix: 't:' })) if (v.uid === b.uid) await this.ctx.storage.delete(k);
-      const mine = this.ctx.getWebSockets('u:' + b.uid);
+      // nc: only the netcats, being in the terminal goes on
+      const mine = this.ctx.getWebSockets('u:' + b.uid).filter(ws => !b.nc || ws.deserializeAttachment()?.state !== 'here');
       for (const ws of mine) {
         this.send(ws, { t: 'kick', reason: b.reason, ip: b.ip });
         await this.leave(ws, 'reset');
@@ -47,6 +49,21 @@ export class NetHub extends DurableObject {
     if (url.pathname === '/del') {
       for (const [ws] of this.members(b.sess)) this.send(ws, { t: 'del', id: b.id });
       return Response.json({ ok: true });
+    }
+    if (url.pathname === '/who') {
+      const people = new Map();
+      for (const [, a] of this.all()) {
+        const p = people.get(a.uid) || { uid: a.uid, name: a.name, ip: a.ip, listening: [], talking: 0 };
+        if (a.host && (a.state === 'listen' || a.keep)) p.listening.push(a.port);
+        if (a.state === 'open') p.talking++;
+        people.set(a.uid, p);
+      }
+      return Response.json({ online: [...people.values()] });
+    }
+    if (url.pathname === '/shout') {
+      const to = this.all().filter(([, a]) => a.state === 'here');
+      for (const [ws] of to) this.send(ws, { t: 'shout', text: b.text, name: b.name });
+      return Response.json({ n: new Set(to.map(([, a]) => a.uid)).size });
     }
     return new Response('not found', { status: 404 });
   }
@@ -97,7 +114,8 @@ export class NetHub extends DurableObject {
     if (!m || typeof m !== 'object') return;
     const a = ws.deserializeAttachment();
     try {
-      if (m.t === 'listen') this.listen(ws, a, m);
+      if (m.t === 'here') { if (a.state === 'idle') ws.serializeAttachment({ ...a, state: 'here' }); }
+      else if (m.t === 'listen') this.listen(ws, a, m);
       else if (m.t === 'connect') await this.connect(ws, a, m);
       else if (m.t === 'scan') await this.scan(ws, a, m);
       else if (m.t === 'msg') await this.message(ws, a, m);
@@ -190,7 +208,7 @@ export class NetHub extends DurableObject {
   /** This side hangs up. why: 'closed' (they left) | 'reset' (an admin cut it) */
   async leave(ws, why) {
     const a = ws.deserializeAttachment();
-    if (!a || a.state === 'idle') return;
+    if (!a || a.state === 'idle' || a.state === 'here') return;
     const idle = x => ({ uid: x.uid, name: x.name, ip: x.ip, state: 'idle' });
     ws.serializeAttachment(idle(a));
     if (!a.sess) return;

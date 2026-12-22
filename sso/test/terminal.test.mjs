@@ -216,6 +216,53 @@ test('files: folders, writing, moving, deleting, private, and a small quota', as
   assert.deepEqual(r.data.files.map(f => f.path), ['/f0', '/f1', '/f2']);
 });
 
+test('admin in the terminal: password, only admins, and the root token is needed for every command', async () => {
+  const enc = b => Buffer.from(b).toString('base64url');
+  const salt = crypto.randomBytes(16), pass = 'Correct-horse-9';
+  const h = `pbkdf2$100000$${enc(salt)}$${enc(crypto.pbkdf2Sync(pass, salt, 100000, 32, 'sha256'))}`;
+  await db.prepare("UPDATE users SET password_hash = ? WHERE id IN ('admin', 'gil')").bind(h).run();
+  const login = (body, headers = {}) => call('/api/term/admin', { method: 'POST', headers: { 'content-type': 'application/json', origin: SITE, ...headers }, body: JSON.stringify(body) });
+  const wrong = await login({ email: 'boss@x.com', password: 'nope' });
+  const mortal = await login({ email: 'gil@x.com', password: pass });
+  assert.deepEqual([wrong.status, wrong.data], [mortal.status, mortal.data], 'the same answer: no hint which it was');
+  assert.equal(wrong.status, 401);
+  assert.equal((await login({ email: 'boss@x.com', password: pass }, { origin: 'https://evil.com' })).status, 403);
+
+  const r = await login({ email: 'Boss@x.com ', password: pass });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.session.user.email, 'boss@x.com');
+  const same = await login({ email: 'boss@x.com', password: pass }, { authorization: 'Bearer site-admin' });
+  assert.equal(same.data.session, undefined, 'already signed in on the site: nothing to replace');
+
+  const root = (op, args, { token = r.data.session.access_token, key = r.data.root } = {}) => call('/api/term/root', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', origin: SITE }, body: JSON.stringify({ root: key, op, ...args }) });
+  assert.equal((await root('who', {}, { key: '' })).status, 401, 'the site sign-in alone is not enough');
+  assert.equal((await root('who', {}, { token: 'site-gil' })).status, 401, 'nor the root token of someone else');
+  assert.equal((await root('constructor')).status, 400);
+
+  const g = await nc('gil');
+  g.send({ t: 'here' });
+  await wait(100);
+  assert.ok((await root('who')).data.online.some(p => p.uid === 'gil'));
+  assert.equal((await root('shout', { text: 'שלום לכולם' })).data.n, 1);
+  assert.equal((await g.next('shout')).text, 'שלום לכולם');
+  assert.equal((await root('finger', { who: 'gil@x.com' })).data.online, true);
+  assert.equal((await root('setip', { who: 'gil@x.com', ip: '10.77.77.77' })).data.ip, '10.77.77.77');
+  assert.equal((await root('setip', { who: 'gil@x.com', ip: '8.8.8.8' })).status, 400);
+  assert.equal((await root('block', { who: '10.77.77.77', reason: 'spam' })).status, 200);
+  assert.equal((await site('gil', '/api/wall', { message: 'hi' })).status, 403);
+  assert.equal((await root('block', { who: 'boss@x.com' })).status, 400, 'not yourself');
+  assert.equal((await root('unblock', { who: 'gil' })).status, 200);
+  assert.equal((await site('gil', '/api/wall', { message: 'delete me' })).status, 200);
+  const w = await db.prepare("SELECT id FROM wall WHERE message = 'delete me'").first();
+  assert.equal((await root('del', { id: 'w' + w.id })).status, 200);
+  assert.equal((await root('del', { id: 'w' + w.id })).status, 404);
+  for (const op of ['users', 'reports', 'log', 'stats']) assert.equal((await root(op)).status, 200, op);
+  assert.equal((await root('exit')).status, 200);
+  assert.equal((await root('who')).status, 401, 'over');
+  for (let i = 0; i < 6; i++) await login({ email: 'boss@x.com', password: 'guess' + i });
+  assert.equal((await login({ email: 'boss@x.com', password: pass })).status, 429);
+});
+
 test('deleting a user takes their messages and address too', async () => {
   const r = await admin('/api/admin/users/yoni', null, 'DELETE');
   assert.equal(r.status, 200, JSON.stringify(r.data));

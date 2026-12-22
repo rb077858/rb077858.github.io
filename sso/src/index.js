@@ -30,6 +30,7 @@ import * as captcha from './captcha.js';
 import * as whatsapp from './whatsapp.js';
 import * as terminal from './terminal.js';
 import * as files from './files.js';
+import * as root from './root.js';
 
 export { NetHub } from './netcat.js';
 
@@ -805,6 +806,7 @@ async function adminDeleteUser(request, env, id) {
   await passkeys.ensurePasskeySchema(env);
   await terminal.deleteUser(env, id);
   await files.deleteUserFiles(env, id);
+  await root.deleteUser(env, id);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM passkeys WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
@@ -1182,7 +1184,7 @@ const SITE_ROUTES = new Set([
   '/api/token', '/api/userinfo', '/api/token/revoke', '/api/firebase-token', '/api/wall',
   '/api/email/me', '/api/billing/catalog', '/api/billing/me', '/api/billing/coupon', '/api/billing/redeem', '/api/billing/activate', '/api/billing/started', '/api/billing/cancel',
   '/api/billing/pack/order', '/api/billing/pack/capture', '/api/affiliate/join',
-  '/api/term/me', '/api/term/time', '/api/term/fs', '/api/term/report', '/api/nc/ticket',
+  '/api/term/me', '/api/term/time', '/api/term/fs', '/api/term/report', '/api/term/admin', '/api/term/root', '/api/nc/ticket',
 ]);
 
 function route(method, path) {
@@ -1228,6 +1230,8 @@ function route(method, path) {
     'POST /api/term/fs': (r, e) => files.change(r, e, H),
     'GET /api/term/me': (r, e) => terminal.me(r, e, H),
     'POST /api/term/report': (r, e) => terminal.report(r, e, H),
+    'POST /api/term/admin': (r, e) => root.login(r, e, H),
+    'POST /api/term/root': (r, e) => root.command(r, e, H),
     'POST /api/nc/ticket': (r, e) => terminal.ticket(r, e, H),
     'GET /api/nc/ws': (r, e) => terminal.socket(r, e),
     'GET /api/admin/terminal': (r, e) => terminal.adminGet(r, e, H),

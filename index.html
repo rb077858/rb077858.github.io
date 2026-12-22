@@ -295,7 +295,7 @@ gtag('config', 'G-1068F5609K');
   .term-body .wall-msg{color:var(--text);}
   .term-body a{color:var(--green);}
   .term-body .me{color:var(--text);} .term-body .pend{opacity:.5;} .term-body .gone{color:var(--muted);font-style:italic;}
-  .term-body .art{white-space:pre;overflow-x:auto;line-height:1.2;}
+  .term-body .art{font-variant-ligatures:none;white-space:pre;overflow-x:auto;line-height:1.2;}
   .term-body .cmd{background:none;border:none;padding:0;font:inherit;color:var(--green);cursor:pointer;text-decoration:underline dotted;}
   .term-status{color:var(--muted);min-height:0;}
   .term-brk{
@@ -308,6 +308,10 @@ gtag('config', 'G-1068F5609K');
   .nano .nb button{background:none;border:1px solid var(--panel-border);border-radius:6px;color:var(--green);font:inherit;padding:.2rem .6rem;cursor:pointer;}
   .nano textarea{flex:1;resize:none;border:none;outline:none;background:transparent;color:var(--text);caret-color:var(--green);font:inherit;line-height:1.55;padding:1rem;}
   @media (max-width:600px){.nano textarea{font-size:16px;}}
+  .term-body .root{color:#ff5f5f;font-weight:700;}
+  .term-root{border-color:rgba(255,95,95,.55)!important;box-shadow:0 0 40px rgba(255,60,60,.18);}
+  .term-root .term-input .ps,.term-root .term-input .ps .hi{color:#ff5f5f;}
+  .term-body .shout{color:#ffd166;border-inline-start:3px solid #ffd166;padding-inline-start:.7rem;margin:.3rem 0;}
   .term-input{display:flex;gap:.5rem;align-items:center;}
   .term-input:has(input:disabled){visibility:hidden;} /* like a real shell: no prompt until the command is done */
   .term-input .ps{color:var(--green);white-space:nowrap;}
@@ -665,7 +669,7 @@ document.getElementById('year').textContent = new Date().getFullYear();
   const auth = ReemAuth.init({ clientId: 'reembir' });
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const firstName = u => (u.name || u.email.split('@')[0]).split(' ')[0];
-  const handle = u => (u.name || u.email.split('@')[0]).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'member';
+  const handle = u => !u ? 'guest' : (u.name || u.email.split('@')[0]).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'member';
 
   // --- header ---
   const authArea = document.getElementById('auth-area');
@@ -726,7 +730,9 @@ document.getElementById('year').textContent = new Date().getFullYear();
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   let cwd = '/'; // where we are in the home folder
-  const prompt = () => `<span class="hi">${esc(handle(user))}@reem.bi</span>:~${cwd === '/' ? '' : bdi(cwd)}$`;
+  let root = null;  // the admin's root token: only in memory, so a refresh ends it
+  let held = false; // "admin" is switching accounts: the terminal stays open meanwhile
+  const prompt = () => `<span class="hi">${root ? 'root' : esc(handle(user))}@reem.bi</span>:~${cwd === '/' ? '' : bdi(cwd)}${root ? '#' : '$'}`;
   const ago = t => {
     const s = Math.floor(Date.now() / 1000) - t;
     if (s < 60) return 'just now';
@@ -766,7 +772,8 @@ document.getElementById('year').textContent = new Date().getFullYear();
     if (!input) return;
     statusEl.textContent = '';
     input.parentElement.querySelector('.ps').innerHTML = m ? m.ps : prompt();
-    document.getElementById('term-title').textContent = m ? m.title : `${handle(user)}@reem.bi: ~`;
+    document.getElementById('term-title').textContent = m ? m.title : `${root ? 'root' : handle(user)}@reem.bi: ~`;
+    input.type = m && m.secret ? 'password' : 'text';
     input.setAttribute('aria-label', m ? m.title : 'terminal input');
     input.focus({ preventScroll: true });
   }
@@ -809,6 +816,157 @@ document.getElementById('year').textContent = new Date().getFullYear();
       });
     } finally { net.close(); }
   }
+
+  // --- being here: who is online (for the admin), and messages from the admin to everyone ---
+  let presence = null, presenceTimer = 0, presenceTry = 0;
+  async function goOnline() {
+    clearTimeout(presenceTimer);
+    if (presence || !user) return;
+    const me = user.id, mark = presence = { close() {} };
+    const again = () => { if (presence === mark || presence === mark.net) presence = null; if (user && user.id === me && presenceTry < 8) presenceTimer = setTimeout(goOnline, Math.min(300000, 5000 * 2 ** presenceTry++)); };
+    let net;
+    try { net = await netOpen(); } catch (err) { return again(); }
+    if (presence !== mark || !user || user.id !== me) return net.close(); // signed out meanwhile
+    mark.net = presence = net;
+    presenceTry = 0;
+    let stop = false;
+    net.down = () => { if (stop) presence = null; else again(); };
+    net.on = m => {
+      if (m.t === 'kick' && m.reason !== 'ip') stop = true;
+      if (m.t === 'shout' && input) print(`<span class="dim">Broadcast message from</span> <span class="root">root@reem.bi</span> <span class="dim">(${bdi(m.name)}) ${new Date().toTimeString().slice(0, 5)}</span>\n${bdi(m.text)}`, 'shout');
+    };
+    net.send({ t: 'here' });
+  }
+  function goOffline() { clearTimeout(presenceTimer); const p = presence; presence = null; presenceTry = 0; if (p) p.close(); }
+
+  // --- admin: a root shell for whoever runs the site ---
+  /** Asks one question in the terminal. null = Ctrl+C. */
+  const ask = (ps, secret) => new Promise(resolve => {
+    const done = v => { if (mode === m) setMode(null); resolve(v); };
+    const m = {
+      ps: `<span class="dim">${ps}</span>`, title: 'admin login', secret,
+      onLine(v) { print(`<span class="dim">${ps}</span> ${secret ? '' : bdi(v)}`); done(v); },
+      onBreak() { print('^C', 'dim'); done(null); },
+    };
+    setMode(m);
+  });
+  const busy = on => { if (input) { input.disabled = on; if (!on) input.focus({ preventScroll: true }); } };
+
+  async function adminLogin() {
+    const email = ((await ask('email:')) || '').trim().toLowerCase();
+    if (!email) return;
+    held = true;
+    try {
+      if (user && user.email.toLowerCase() !== email) {
+        print(`admin: another account is signed in on the site: ${esc(user.email)}`, 'err');
+        const yes = await ask('sign out of it first? [y/N]');
+        if (yes === null || !/^(y|yes|כ|כן)$/i.test(yes.trim())) return print('nothing changed.', 'dim');
+        auth.logout();
+        print('signed out.', 'dim');
+      }
+      for (let i = 0; i < 3; i++) {
+        const password = await ask('password:', true);
+        if (password === null) return;
+        busy(true);
+        let r;
+        try { r = await auth.api('/api/term/admin', { body: { email, password } }); } catch (err) {
+          busy(false);
+          if (err.code === 'denied') { print('Access denied.', 'err'); continue; }
+          return print('admin: ' + (err.code === 'rate_limited' ? 'too many attempts. try again in 15 minutes' : esc(err.message)), 'err');
+        }
+        if (r.session) auth.adopt(r.session);
+        root = r.root;
+        term.classList.add('term-root');
+        for (const [t, ms] of [['checking credentials', 250], ['escalating privileges', 300], ['mounting /reem.bi with rw', 250]]) { print(`<span class="dim">[</span> <span class="hi">ok</span> <span class="dim">]</span> ${t}`); await sleep(ms); }
+        print('  ____   ___   ___ _____\n |  _ \\ / _ \\ / _ \\_   _|\n | |_) | | | | | | || |\n |  _ <| |_| | |_| || |\n |_| \\_\\\\___/ \\___/ |_|', 'art root');
+        print(`welcome, ${bdi(firstName(user))}. with great power comes great responsibility.`);
+        print(r.open_reports ? `<span class="err">${r.open_reports} open report${r.open_reports > 1 ? 's' : ''}</span> — type <span class="hi">reports</span>` : 'no open reports.', r.open_reports ? '' : 'dim');
+        print('type <span class="hi">sudo</span> for the admin commands, <span class="hi">exit</span> to leave root.', 'dim');
+        return;
+      }
+      print('admin: 3 incorrect attempts. this incident will be reported 😏', 'err');
+    } finally {
+      held = false;
+      busy(false);
+      if (!user) lockTerminal(); else if (!mode) setMode(null);
+    }
+  }
+  function dropRoot() { root = null; term.classList.remove('term-root'); }
+
+  async function sudo(op, args) {
+    try { return await auth.api('/api/term/root', { body: { root, op, ...args } }); } catch (err) {
+      if (err.code === 'root_over') dropRoot();
+      throw err;
+    }
+  }
+  const when = t => (t ? new Date(t * 1000).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never');
+  const usage = t => print('usage: ' + esc(t), 'err');
+  const nobody = t => print(t, 'dim');
+  const ROOT = {
+    who: {
+      desc: 'who is in the terminal right now', async run() {
+        const { online } = await sudo('who');
+        if (!online.length) return nobody('nobody here');
+        online.forEach(p => print(`<span class="hi">${esc(p.ip.padEnd(15))}</span> ${bdi(p.name)} <span class="dim">${[p.listening.length && 'listening on ' + p.listening.join(', '), p.talking && 'in a netcat'].filter(Boolean).join(' · ')}</span>`));
+      },
+    },
+    users: {
+      desc: 'members and their addresses: users · users dana', async run(args) {
+        const { users } = await sudo('users', { q: args.join(' ') });
+        if (!users.length) return nobody('no one found');
+        users.forEach(u => print(`<span class="hi">${esc(u.ip.padEnd(15))}</span> ${bdi(u.name)} <span class="dim">${esc(u.email)}</span>${u.blocked_at ? ' <span class="err">[blocked]</span>' : ''}`));
+      },
+    },
+    finger: {
+      desc: 'everything about one member: finger 10.1.2.3', async run(args) {
+        const { user: u, counts: c, online } = await sudo('finger', { who: args.join(' ') });
+        print(`Name:     ${bdi(u.name)}\nEmail:    ${esc(u.email)}\nAddress:  <span class="hi">${esc(u.ip || 'none yet')}</span>\nJoined:   ${when(u.created_at)}\nLogin:    ${when(u.last_login_at)}${online ? ' <span class="hi">(here now)</span>' : ''}\nMessages: ${c.wall} on the wall, ${c.nc} in netcat\nReports:  ${c.reported} about them, ${c.reports} by them${u.blocked_at ? `\n<span class="err">BLOCKED</span> since ${when(u.blocked_at)} ${bdi(u.blocked_reason)}` : ''}`);
+      },
+    },
+    reports: {
+      desc: 'open reports', async run() {
+        const { reports } = await sudo('reports');
+        if (!reports.length) return nobody('no open reports. all quiet.');
+        reports.forEach(r => print(`<span class="err">[r${r.id}]</span> ${r.kind === 'wall' ? 'w' : 'n'}${r.target_id} <span class="dim">${esc(r.offender || '?')} · ${when(r.created_at)}</span>\n  ${bdi(r.message)}\n  <span class="dim">by ${esc(r.reporter || '?')}: ${bdi(r.reason || 'no reason')}</span>`));
+        print('block &lt;email&gt; · del &lt;w12|n34&gt; · done &lt;r1&gt;', 'dim');
+      },
+    },
+    done: { desc: 'close a report: done r3', async run([id]) { if (!id) return usage('done <r3>'); await sudo('done', { id }); print('✓ closed'); } },
+    log: {
+      desc: 'the last netcat messages: log · log 50', async run([n]) {
+        const { messages } = await sudo('log', { n });
+        if (!messages.length) return nobody('nothing yet');
+        messages.forEach(m => print(`<span class="dim">[n${m.id}] ${when(m.created_at)} :${m.port || '?'}</span> <span class="hi">${bdi(m.name || m.ip)}</span> ${bdi(m.body)}`));
+      },
+    },
+    del: { desc: 'delete a message: del w12 · del n34', async run([id]) { if (!id) return usage('del <w12|n34>'); await sudo('del', { id }); print(`✓ ${esc(id)} is gone, from their screens too`); } },
+    block: {
+      desc: 'block a member: block 10.1.2.3 spam', async run([who, ...reason]) {
+        if (!who) return usage('block <ip|email> [reason]');
+        const { user: u } = await sudo('block', { who, reason: reason.join(' ') });
+        print(`<span class="err">💀 ${bdi(u.name)} is blocked</span> <span class="dim">(undo: unblock ${esc(u.email)})</span>`);
+      },
+    },
+    unblock: { desc: 'let them back in', async run(args) { if (!args.length) return usage('unblock <ip|email>'); const { user: u } = await sudo('unblock', { who: args.join(' ') }); print(`✓ ${bdi(u.name)} is back`); } },
+    kick: { desc: 'cut all of a member\'s netcats', async run(args) { if (!args.length) return usage('kick <ip|email>'); const { user: u, n } = await sudo('kick', { who: args.join(' ') }); print(n ? `✂ ${bdi(u.name)}: ${n} connection${n > 1 ? 's' : ''} cut` : `${bdi(u.name)} has no open netcat`); } },
+    setip: {
+      desc: 'give a new address: setip dana@x.com 10.13.37.1', async run([who, ip]) {
+        if (!who) return usage('setip <ip|email> [new ip]');
+        const r = await sudo('setip', { who, ip: ip || '' });
+        print(`✓ ${bdi(r.user.name)}: ${esc(r.old_ip)} → <span class="hi">${esc(r.ip)}</span>`);
+      },
+    },
+    shout: { desc: 'a message to everyone in the terminal', async run(args, raw) { if (!raw) return usage('shout <message>'); const { n } = await sudo('shout', { text: raw }); print(`✓ ${n} member${n === 1 ? '' : 's'} got it`, 'dim'); } },
+    stats: {
+      desc: 'the site in numbers', async run() {
+        const { stats: x } = await sudo('stats');
+        [['here now', x.online], ['accounts', `${x.users} (+${x.new_users} this week)`], ['in the terminal', x.members], ['blocked', x.blocked], ['on the wall', x.wall], ['netcat, last day', x.nc_day], ['open reports', x.reports]]
+          .forEach(([k, v]) => print(`<span class="dim">${k.padEnd(18)}</span><span class="hi">${esc(v)}</span>`));
+      },
+    },
+    exit: { desc: 'leave root (you stay signed in)', async run() { try { await sudo('exit'); } finally { dropRoot(); setMode(null); } print('back to being a mortal.', 'dim'); } },
+    sudo: { desc: 'the admin commands', run() { Object.keys(ROOT).forEach(k => print(`  <span class="root">${k.padEnd(9)}</span> <span class="dim">${ROOT[k].desc}</span>`)); } },
+  };
 
   async function sendReport(target, reason) {
     const r = await auth.api('/api/term/report', { body: { target, reason } });
@@ -1204,7 +1362,7 @@ document.getElementById('year').textContent = new Date().getFullYear();
     help: {
       desc: 'the basic commands',
       run() {
-        list(['ip', 'nc', 'wall', 'sign', 'ls', 'cd', 'nano', 'cat', 'support', 'clear']);
+        list(['ip', 'nc', 'wall', 'sign', 'ls', 'cd', 'nano', 'cat', 'support', 'admin', 'clear']);
         print('type <span class="hi">commands</span> to see all of them', 'dim');
       },
     },
@@ -1213,12 +1371,14 @@ document.getElementById('year').textContent = new Date().getFullYear();
       run() {
         for (const [title, names] of [
           ['network', ['ip', 'nc', 'nmap']], ['wall', ['wall', 'sign', 'report']], ['files', Object.keys(FILES)],
-          ['site', ['support', 'projects', 'open', 'contact', 'whoami', 'logout']], ['more', ['date', 'echo', 'fortune', 'hack', 'matrix', 'clear', 'help']],
+          ['site', ['support', 'projects', 'open', 'contact', 'whoami', 'logout', 'admin']], ['more', ['date', 'echo', 'fortune', 'hack', 'matrix', 'clear', 'help']],
         ]) { print(title, 'dim'); list(names); }
         print('↑/↓ history · Tab completes commands and file names', 'dim');
       },
     },
     ...FILES,
+    admin: { desc: 'sign in as an admin', run() { if (root) return print('you are root already. "sudo" lists what you can do', 'dim'); adminLogin(); } },
+    sudo: { run() { print(`${esc(handle(user))} is not in the sudoers file. try "admin"`, 'err'); } },
     whoami: {
       desc: 'your account',
       run() {
@@ -1377,7 +1537,8 @@ document.getElementById('year').textContent = new Date().getFullYear();
     if (!cmd) return;
     history.push(line);
     hIndex = history.length;
-    const c = COMMANDS[cmd.toLowerCase()];
+    const name = cmd.toLowerCase();
+    const c = (root && Object.hasOwn(ROOT, name) && ROOT[name]) || (Object.hasOwn(COMMANDS, name) && COMMANDS[name]);
     if (!c) return print(`command not found: ${esc(cmd)} — try "help"`, 'err');
     input.disabled = true;
     try {
@@ -1430,7 +1591,7 @@ document.getElementById('year').textContent = new Date().getFullYear();
           if (same.length > start.length && !/\s/.test(same)) input.value = arg[1] + dir + same + (found.length === 1 ? (found[0].dir ? '/' : ' ') : '');
           return;
         }
-        const match = Object.keys(COMMANDS).filter(k => COMMANDS[k].desc && k.startsWith(input.value.trim()));
+        const match = [...new Set([...Object.keys(COMMANDS).filter(k => COMMANDS[k].desc), ...(root ? Object.keys(ROOT) : [])])].filter(k => k.startsWith(input.value.trim()));
         if (match.length === 1) input.value = match[0] + ' ';
         else if (match.length > 1) print(match.join('  '), 'dim');
       }
@@ -1438,8 +1599,10 @@ document.getElementById('year').textContent = new Date().getFullYear();
   }
 
   function lockTerminal() {
+    goOffline();
     if (closeNano) closeNano();
     fs = null; cwd = '/';
+    dropRoot();
     if (mode) mode.onBreak();
     term.classList.add('term-locked');
     document.getElementById('term-lock').hidden = false;
@@ -1472,9 +1635,14 @@ document.getElementById('year').textContent = new Date().getFullYear();
       const initial = esc((u.name || u.email).charAt(0));
       userChip.innerHTML = `<span class="av">${u.avatar ? `<img src="${esc(u.avatar)}" alt="" referrerpolicy="no-referrer">` : initial}</span><span class="nm">${esc(firstName(u))}</span>`;
       document.getElementById('user-who').innerHTML = `Signed in as<br><b>${esc(u.email)}</b>`;
-      if (!wasSignedIn) unlockTerminal();
+      if (!wasSignedIn && !held) unlockTerminal();
+      if (!wasSignedIn) goOnline();
       // The support chat: agents see a verified account (before the widget has loaded the call waits in a queue).
       Promise.resolve(auth.getToken()).then(token => chatCall('identify', { name: u.name || '', email: u.email || '', token })).catch(() => {});
+    } else if (held) { // the terminal stays for the admin's sign-in, without what the other account had on it
+      goOffline();
+      fs = null; cwd = '/'; history = []; hIndex = 0;
+      COMMANDS.clear.run();
     } else {
       lockTerminal();
     }
