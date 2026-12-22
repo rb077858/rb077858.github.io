@@ -319,6 +319,8 @@ gtag('config', 'G-1068F5609K');
     flex:1;background:transparent;border:none;outline:none;color:var(--text);font:inherit;caret-color:var(--green);padding:0;
   }
   .term-locked{position:relative;}
+  .term-input input.secret{-webkit-text-security:disc;}
+  @supports not (-webkit-text-security:disc){.term-input input.secret{color:transparent;}.term-input input.secret::selection{color:transparent;}}
   .term-locked .term-body{filter:blur(3px);opacity:.45;pointer-events:none;user-select:none;}
   .term-lock{
     position:absolute;inset:40px 0 0 0;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -772,7 +774,8 @@ document.getElementById('year').textContent = new Date().getFullYear();
     statusEl.textContent = '';
     input.parentElement.querySelector('.ps').innerHTML = m ? m.ps : prompt();
     document.getElementById('term-title').textContent = m ? m.title : `${root ? 'root' : handle(user)}@reem.bi: ~`;
-    input.type = m && m.secret ? 'password' : 'text';
+    // Not a password field: the browser would offer to save the next command as a password.
+    input.classList.toggle('secret', !!(m && m.secret));
     input.setAttribute('aria-label', m ? m.title : 'terminal input');
     input.focus({ preventScroll: true });
   }
@@ -1557,7 +1560,7 @@ document.getElementById('year').textContent = new Date().getFullYear();
     body.innerHTML = '';
     const row = document.createElement('div');
     row.className = 'term-input';
-    row.innerHTML = `<span class="ps">${prompt()}</span><input aria-label="terminal input" autocomplete="off" spellcheck="false">`;
+    row.innerHTML = `<span class="ps">${prompt()}</span><input aria-label="terminal input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">`;
     statusEl = document.createElement('div');
     statusEl.className = 'term-status';
     body.appendChild(statusEl);
