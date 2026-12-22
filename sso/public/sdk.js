@@ -286,13 +286,6 @@
       });
   };
 
-  /** A sign-in that did not go through the login page (the "admin" command in the terminal of reembir.com). */
-  Client.prototype.adopt = function (data) {
-    this._token = data.access_token;
-    this._expires = Date.now() + data.expires_in * 1000;
-    return this._apply(data);
-  };
-
   Client.prototype._apply = function (data) {
     var user = this._shape(data);
     this._save(user);

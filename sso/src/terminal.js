@@ -155,6 +155,8 @@ export async function report(request, env, h) {
   const ins = await env.DB.prepare(
     `INSERT OR IGNORE INTO term_reports (kind, target_id, session_id, reporter_id, offender_id, message, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(kind, id, msg.session_id, session.id, msg.user_id, msg.body, reason, now()).run();
+  // Both hang up. The other side is not told why. (In a room, the others go on, unless it was the host.)
+  if (kind === 'nc') await hub(env, '/end', { sess: msg.session_id, reasons: { [session.id]: 'reported', [msg.user_id]: 'reset' } });
   if (!ins.meta.changes) return json({ ok: true, again: true });
   // The report is saved: a mail that fails must not lose it.
   try { await mailReport(env, { kind, id, msg, reason, reporter: session }); } catch (e) { console.error('report mail', e?.message || e); }

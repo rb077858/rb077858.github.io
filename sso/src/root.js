@@ -1,16 +1,15 @@
 // "admin" in the members terminal of reembir.com: an admin signs in with an email and a password, and gets a root shell.
 //
-//   POST /api/term/admin { email, password }   → { root, expires_in, open_reports } + the site's sign-in (as /api/token gives)
-//                                                when that account is not already the one signed in on the site
-//   POST /api/term/root  { root, op, … }       an admin command (needs the site's token of the same user, too)
+//   POST /api/term/admin { email, password }   → { root, name, expires_in, open_reports }
+//   POST /api/term/root  { root, op, … }       an admin command
 //
-// The root token is kept only in the page's memory, for an hour: the site's own token, which is stored in the browser,
-// is never enough for these commands. A wrong password and an account that is no admin get the same answer.
+// It has nothing to do with who is signed in on the site: that account stays, the admin is not signed in there, and an
+// admin who is signed in on the site still gives the email and the password. The root token alone runs the commands. It is
+// kept only in the page's memory, for an hour. A wrong password and an account that is no admin get the same answer.
 import { HttpError, json, readJson, now, rateLimit, randomToken, sha256, verifyPassword, clientIp } from './lib.js';
 import * as terminal from './terminal.js';
 
 const ROOT_TTL = 3600;
-const SITE_TTL = 30 * 86400;
 
 let ready = false;
 async function ensureSchema(env) {
@@ -39,15 +38,7 @@ export async function login(request, env, h) {
   await env.DB.prepare('DELETE FROM term_root WHERE expires_at < ?').bind(now()).run();
   const root = randomToken();
   await env.DB.prepare('INSERT INTO term_root (id, user_id, expires_at) VALUES (?, ?, ?)').bind(await sha256(root), user.id, now() + ROOT_TTL).run();
-  const out = { root, expires_in: ROOT_TTL, open_reports: await openReports(env) };
-  // Already signed in on the site with this account: that sign-in stays.
-  const current = await h.requireSiteSession(request, env).catch(() => null);
-  if (current?.id === user.id && current.client_id === site.id) return json(out);
-  const payload = await h.siteUserPayload(env, user, site);
-  if (payload.access.status !== 'active') throw new HttpError(403, 'no_access', 'this account has no access to the site');
-  const token = await h.createSession(env, request, user.id, site.id, SITE_TTL);
-  await env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now(), user.id).run();
-  return json({ ...out, session: { access_token: token, token_type: 'Bearer', expires_in: SITE_TTL, ...payload } });
+  return json({ root, name: user.name, expires_in: ROOT_TTL, open_reports: await openReports(env) });
 }
 
 /** One member by IP, email, or exact name. */
@@ -170,18 +161,18 @@ const OPS = {
 };
 
 export async function command(request, env, h) {
-  const session = await h.requireSiteSession(request, env);
   await ensureSchema(env);
   const b = await readJson(request);
   const id = await sha256(String(b.root || ''));
-  const row = await env.DB.prepare('SELECT 1 FROM term_root WHERE id = ? AND user_id = ? AND expires_at > ?').bind(id, session.id, now()).first();
-  if (!row || !h.isAdmin(env, session)) throw new HttpError(401, 'root_over', 'your root session is over. type "admin" to sign in again');
+  const row = await env.DB.prepare('SELECT user_id FROM term_root WHERE id = ? AND expires_at > ?').bind(id, now()).first();
+  const admin = row && await h.getUserById(env, row.user_id);
+  if (!admin || admin.disabled || !h.isAdmin(env, admin)) throw new HttpError(401, 'root_over', 'your root session is over. type "admin" to sign in again');
   if (b.op === 'exit') {
     await env.DB.prepare('DELETE FROM term_root WHERE id = ?').bind(id).run();
     return json({ ok: true });
   }
   if (!Object.hasOwn(OPS, b.op)) throw new HttpError(400, 'bad_op', 'unknown command');
-  return json({ ok: true, ...(await OPS[b.op](env, b, session)) });
+  return json({ ok: true, ...(await OPS[b.op](env, b, admin)) });
 }
 
 export async function deleteUser(env, userId) {

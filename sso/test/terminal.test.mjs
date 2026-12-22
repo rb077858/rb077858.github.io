@@ -131,7 +131,7 @@ test('a room (-k): several members, and it goes on when one leaves', async () =>
 
 test('a report: only by who saw it, once, with an email; then delete and block', async () => {
   const da = await ip('dana');
-  const d = await nc('dana'), y = await nc('yoni');
+  let d = await nc('dana'), y = await nc('yoni');
   d.send({ t: 'listen', port: 1337 });
   await d.next('listening');
   y.send({ t: 'connect', ip: da, port: 1337 });
@@ -156,7 +156,15 @@ test('a report: only by who saw it, once, with an email; then delete and block',
   assert.equal(v.messages.some(m => m.id === id), false);
   assert.equal(v.reports[0].status, 'closed');
   assert.equal(v.reports[0].message, 'something <b>nasty</b>', 'the report keeps what was said');
-  assert.equal((await d.next('del')).id, id);
+
+  // The report hung up on both. In a new conversation: a deleted message leaves the screen, and a block cuts it.
+  [d, y] = [await nc('dana'), await nc('yoni')];
+  d.send({ t: 'listen', port: 1337 }); await d.next('listening');
+  y.send({ t: 'connect', ip: da, port: 1337 }); await y.next('open');
+  y.send({ t: 'msg', text: 'more', cid: '2' });
+  const more = await d.next('msg');
+  await admin(`/api/admin/terminal/nc/${more.id}`, null, 'DELETE');
+  assert.equal((await d.next('del')).id, more.id);
 
   await admin('/api/admin/terminal/users/yoni', { action: 'block', reason: 'nasty' });
   assert.equal((await y.next('kick')).reason, 'blocked');
@@ -216,13 +224,33 @@ test('files: folders, writing, moving, deleting, private, and a small quota', as
   assert.deepEqual(r.data.files.map(f => f.path), ['/f0', '/f1', '/f2']);
 });
 
+test('a report hangs up on both, without telling the other side why; a room goes on for the rest', async () => {
+  const d = await nc('dana'), y = await nc('yoni'), e = await nc('gil');
+  d.send({ t: 'listen', port: 88, keep: true }); await d.next('listening');
+  for (const x of [y, e]) { x.send({ t: 'connect', ip: await ip('dana'), port: 88 }); await x.next('open'); }
+  y.send({ t: 'msg', text: 'rude', cid: 'a' });
+  const m = await e.next('msg'); await d.next('msg');
+  assert.equal((await site('gil', '/api/term/report', { target: 'n' + m.id })).status, 200);
+  assert.equal((await e.next('kick')).reason, 'reported');
+  assert.equal((await y.next('kick')).reason, 'reset');
+  assert.equal((await d.next('left')).t, 'left');
+  // Two people: the whole conversation is over.
+  const y2 = await nc('yoni');
+  y2.send({ t: 'connect', ip: await ip('dana'), port: 88 }); await y2.next('open');
+  y2.send({ t: 'msg', text: 'again', cid: 'b' });
+  const m2 = await d.next('msg');
+  assert.equal((await site('dana', '/api/term/report', { target: 'n' + m2.id })).status, 200);
+  assert.equal((await d.next('kick')).reason, 'reported');
+  assert.equal((await y2.next('kick')).reason, 'reset');
+});
+
 test('the admin deletes a report, and a whole netcat while it is going on', async () => {
   const e = await nc('dana'), y = await nc('yoni');
   y.send({ t: 'listen', port: 77 }); await y.next('listening');
   e.send({ t: 'connect', ip: await ip('yoni'), port: 77 }); await e.next('open');
   e.send({ t: 'msg', text: 'to be deleted', cid: 'a' });
   const m = await y.next('msg');
-  assert.equal((await site('yoni', '/api/term/report', { target: 'n' + m.id })).status, 200);
+  await db.prepare("INSERT INTO term_reports (kind, target_id, session_id, reporter_id, offender_id, message, created_at) SELECT 'nc', id, session_id, 'yoni', user_id, body, ? FROM nc_messages WHERE id = ?").bind(t0, m.id).run();
   let d = (await admin('/api/admin/terminal')).data;
   const sess = d.messages.find(x => x.id === m.id).session_id, rep = d.reports.find(x => x.target_id === m.id && x.kind === 'nc');
   const open = await mf.dispatchFetch(BASE + '/api/admin/terminal/sessions/' + sess, { method: 'DELETE', headers: { authorization: 'Bearer site-dana', origin: BASE } });
@@ -251,13 +279,12 @@ test('admin in the terminal: password, only admins, and the root token is needed
 
   const r = await login({ email: 'Boss@x.com ', password: pass });
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  assert.equal(r.data.session.user.email, 'boss@x.com');
-  const same = await login({ email: 'boss@x.com', password: pass }, { authorization: 'Bearer site-admin' });
-  assert.equal(same.data.session, undefined, 'already signed in on the site: nothing to replace');
+  assert.equal(r.data.session, undefined, 'nobody is signed in on the site by this');
+  assert.equal(r.data.name, 'admin');
 
-  const root = (op, args, { token = r.data.session.access_token, key = r.data.root } = {}) => call('/api/term/root', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', origin: SITE }, body: JSON.stringify({ root: key, op, ...args }) });
-  assert.equal((await root('who', {}, { key: '' })).status, 401, 'the site sign-in alone is not enough');
-  assert.equal((await root('who', {}, { token: 'site-gil' })).status, 401, 'nor the root token of someone else');
+  const root = (op, args, key = r.data.root) => call('/api/term/root', { method: 'POST', headers: { authorization: 'Bearer site-dana', 'content-type': 'application/json', origin: SITE }, body: JSON.stringify({ root: key, op, ...args }) });
+  assert.equal((await root('who', {}, '')).status, 401);
+  assert.equal((await call('/api/term/root', { method: 'POST', headers: { authorization: 'Bearer site-admin', 'content-type': 'application/json', origin: SITE }, body: JSON.stringify({ op: 'who' }) })).status, 401, 'an admin signed in on the site is not root');
   assert.equal((await root('constructor')).status, 400);
 
   const g = await nc('gil');
