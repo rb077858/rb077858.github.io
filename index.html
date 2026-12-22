@@ -309,6 +309,7 @@ gtag('config', 'G-1068F5609K');
   .nano textarea{flex:1;resize:none;border:none;outline:none;background:transparent;color:var(--text);caret-color:var(--green);font:inherit;line-height:1.55;padding:1rem;}
   @media (max-width:600px){.nano textarea{font-size:16px;}}
   .term-input{display:flex;gap:.5rem;align-items:center;}
+  .term-input:has(input:disabled){visibility:hidden;} /* like a real shell: no prompt until the command is done */
   .term-input .ps{color:var(--green);white-space:nowrap;}
   .term-input input{
     flex:1;background:transparent;border:none;outline:none;color:var(--text);font:inherit;caret-color:var(--green);padding:0;
