@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0b14">
+<title>השמורים שלי</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%237c3aed'/%3E%3Cpath d='M30 20h40v62L50 68 30 82z' fill='white'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0b0b14; --panel:rgba(255,255,255,.06); --panel2:rgba(255,255,255,.1); --line:rgba(255,255,255,.12);
+  --text:#f4f4f8; --muted:#a1a1b5; --accent:#8b5cf6; --accent2:#ec4899; --ok:#34d399; --danger:#f87171;
+  --r:18px; --shadow:0 10px 40px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:Heebo,system-ui,sans-serif;min-height:100%}
+body{overflow-x:hidden}
+button,input,textarea,select{font:inherit;color:inherit}
+a{color:#c4b5fd}
+.blobs{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
+.blob{position:absolute;width:55vmax;height:55vmax;border-radius:50%;filter:blur(90px);opacity:.28;animation:float 26s ease-in-out infinite}
+.blob.b1{background:#7c3aed;top:-20vmax;right:-15vmax}
+.blob.b2{background:#db2777;bottom:-25vmax;left:-20vmax;animation-delay:-9s}
+.blob.b3{background:#0ea5e9;top:30%;left:30%;width:35vmax;height:35vmax;opacity:.16;animation-delay:-17s}
+@keyframes float{0%,100%{transform:translate(0,0) scale(1)}33%{transform:translate(6vmax,4vmax) scale(1.1)}66%{transform:translate(-5vmax,6vmax) scale(.92)}}
+
+/* lock */
+#lock{position:fixed;inset:0;display:none;place-items:center;text-align:center;color:var(--muted)}
+#lock .l{font-size:64px;animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(1.08);opacity:.7}}
+
+/* header */
+header{position:sticky;top:0;z-index:20;padding:14px 16px 8px;backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);background:linear-gradient(180deg,rgba(11,11,20,.92),rgba(11,11,20,.65))}
+.top{display:flex;align-items:center;gap:10px;max-width:1300px;margin:0 auto}
+.logo{width:40px;height:40px;border-radius:13px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-size:20px;box-shadow:0 6px 24px rgba(139,92,246,.45);flex:none;animation:pop .6s cubic-bezier(.2,1.4,.4,1)}
+h1{font-size:21px;margin:0;font-weight:800;letter-spacing:-.3px;white-space:nowrap}
+.count{font-size:13px;color:var(--muted);font-weight:500}
+.search{flex:1;position:relative;min-width:0}
+.search input{width:100%;padding:11px 40px 11px 14px;border-radius:14px;border:1px solid var(--line);background:var(--panel);outline:none;transition:.25s}
+.search input:focus{border-color:var(--accent);background:var(--panel2);box-shadow:0 0 0 4px rgba(139,92,246,.18)}
+.search span{position:absolute;right:13px;top:50%;transform:translateY(-50%);opacity:.6}
+.ibtn{flex:none;width:42px;height:42px;border-radius:13px;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;cursor:pointer;font-size:18px;transition:.2s}
+.ibtn:hover{background:var(--panel2);transform:translateY(-1px)}
+.ibtn:active{transform:scale(.92)}
+.ibtn.on{background:var(--accent);border-color:transparent}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:12px 2px 4px;max-width:1300px;margin:0 auto;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;display:flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-size:14px;font-weight:500;transition:all .25s cubic-bezier(.2,.9,.3,1.2);white-space:nowrap;user-select:none}
+.chip b{font-weight:500;font-size:12px;color:var(--muted);background:rgba(255,255,255,.08);padding:1px 7px;border-radius:99px;transition:.25s}
+.chip:hover{transform:translateY(-2px)}
+.chip.active{background:var(--c,var(--accent));border-color:transparent;color:#0b0b14;font-weight:700;box-shadow:0 6px 22px -6px var(--c,var(--accent))}
+.chip.active b{background:rgba(0,0,0,.18);color:#0b0b14}
+.chip.ghost{border-style:dashed;color:var(--muted)}
+
+/* grid */
+main{max-width:1300px;margin:0 auto;padding:10px 14px 120px}
+.grid{columns:4 260px;column-gap:14px}
+.grid.list{columns:1;max-width:760px;margin:0 auto}
+.card{break-inside:avoid;margin:0 0 14px;border-radius:var(--r);background:var(--panel);border:1px solid var(--line);overflow:hidden;position:relative;transition:transform .3s cubic-bezier(.2,.9,.3,1.2),box-shadow .3s,border-color .3s;animation:enter .55s cubic-bezier(.2,.9,.3,1.1) both;animation-delay:calc(var(--i,0) * 35ms)}
+.card:hover{transform:translateY(-4px);box-shadow:var(--shadow);border-color:rgba(255,255,255,.22)}
+.card.pinned{border-color:rgba(251,191,36,.55);box-shadow:0 0 0 1px rgba(251,191,36,.25) inset}
+.card.sel{outline:3px solid var(--accent);outline-offset:-3px}
+.card.leaving{animation:leave .35s ease forwards}
+@keyframes enter{from{opacity:0;transform:translateY(18px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes leave{to{opacity:0;transform:scale(.85) rotate(-2deg)}}
+@keyframes pop{0%{transform:scale(.4)}100%{transform:scale(1)}}
+.thumb{position:relative;display:block;background:#111;cursor:pointer;overflow:hidden}
+.thumb img,.thumb video{display:block;width:100%;height:auto;max-height:420px;object-fit:cover;transition:transform .6s ease}
+.card:hover .thumb img{transform:scale(1.04)}
+.play{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+.play i{width:58px;height:58px;border-radius:50%;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);display:grid;place-items:center;font-style:normal;font-size:22px;transition:.3s}
+.card:hover .play i{transform:scale(1.12);background:rgba(239,68,68,.85)}
+.body{padding:12px 14px 10px}
+.site{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);margin-bottom:6px}
+.site img{width:16px;height:16px;border-radius:4px}
+.title{font-weight:700;font-size:15.5px;line-height:1.35;margin:0 0 5px;word-break:break-word}
+.title a{color:inherit;text-decoration:none}
+.title a:hover{text-decoration:underline}
+.desc{font-size:13px;color:var(--muted);line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.text{white-space:pre-wrap;word-break:break-word;line-height:1.55;font-size:14.5px}
+.card.note .text{font-size:16px}
+.mynote{margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(250,204,21,.1);border-inline-start:3px solid #facc15;font-size:13.5px;white-space:pre-wrap}
+.tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.tag{font-size:12px;padding:2px 8px;border-radius:99px;background:rgba(139,92,246,.18);color:#ddd6fe}
+.file{display:flex;align-items:center;gap:10px;padding:14px;text-decoration:none;color:inherit}
+.file .ico{font-size:30px}
+.file small{color:var(--muted)}
+audio{width:100%;margin-top:4px}
+.foot{display:flex;align-items:center;gap:4px;padding:4px 8px 8px 8px}
+.pill{font-size:12px;padding:3px 9px;border-radius:99px;background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c);cursor:pointer;white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis}
+.date{font-size:12px;color:var(--muted);margin-inline-start:6px;white-space:nowrap}
+.sp{flex:1}
+.act{width:32px;height:32px;border-radius:10px;border:0;background:transparent;cursor:pointer;font-size:15px;opacity:.65;transition:.2s;display:grid;place-items:center}
+.act:hover{opacity:1;background:var(--panel2);transform:scale(1.1)}
+.act.on{opacity:1}
+.pinbadge{position:absolute;top:10px;left:10px;z-index:2;font-size:16px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.6));animation:pop .4s cubic-bezier(.2,1.6,.4,1)}
+.check{position:absolute;top:10px;right:10px;z-index:3;width:26px;height:26px;border-radius:8px;border:2px solid #fff;background:rgba(0,0,0,.4);display:none;place-items:center;font-size:15px}
+body.selecting .check{display:grid}
+.card.sel .check{background:var(--accent);border-color:var(--accent)}
+
+.empty{text-align:center;color:var(--muted);padding:80px 20px;animation:enter .5s both}
+.empty .e{font-size:58px;margin-bottom:10px}
+
+/* fab */
+.fab{position:fixed;bottom:calc(22px + env(safe-area-inset-bottom));left:22px;z-index:30;width:62px;height:62px;border-radius:20px;border:0;background:linear-gradient(135deg,var(--accent),var(--accent2));font-size:30px;color:#fff;cursor:pointer;box-shadow:0 12px 34px rgba(139,92,246,.55);transition:.3s cubic-bezier(.2,1.4,.4,1)}
+.fab:hover{transform:rotate(90deg) scale(1.06)}
+.fab:active{transform:scale(.9)}
+.bulk{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,140%);z-index:31;display:flex;gap:6px;align-items:center;padding:8px;border-radius:18px;background:rgba(30,30,46,.92);backdrop-filter:blur(16px);border:1px solid var(--line);box-shadow:var(--shadow);transition:transform .4s cubic-bezier(.2,1.2,.4,1)}
+body.selecting .bulk{transform:translate(-50%,0)}
+.bulk span{padding:0 10px;font-size:14px;white-space:nowrap}
+.bulk button{border:0;background:var(--panel2);padding:9px 12px;border-radius:12px;cursor:pointer;white-space:nowrap}
+.bulk button:hover{background:rgba(255,255,255,.18)}
+
+/* sheet */
+.scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:50;opacity:0;pointer-events:none;transition:.3s}
+.scrim.open{opacity:1;pointer-events:auto}
+.sheet{position:fixed;z-index:51;left:50%;bottom:0;width:min(560px,100%);max-height:88vh;overflow:auto;transform:translate(-50%,105%);background:#161624;border:1px solid var(--line);border-bottom:0;border-radius:24px 24px 0 0;padding:10px 18px calc(22px + env(safe-area-inset-bottom));transition:transform .42s cubic-bezier(.2,1,.3,1);box-shadow:0 -20px 60px rgba(0,0,0,.5)}
+.sheet.open{transform:translate(-50%,0)}
+.grab{width:44px;height:5px;border-radius:9px;background:rgba(255,255,255,.25);margin:4px auto 12px}
+.sheet h2{margin:0 0 14px;font-size:19px}
+label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
+.f{width:100%;padding:11px 13px;border-radius:12px;border:1px solid var(--line);background:var(--panel);outline:none;transition:.2s}
+.f:focus{border-color:var(--accent);box-shadow:0 0 0 4px rgba(139,92,246,.16)}
+textarea.f{min-height:90px;resize:vertical}
+.row{display:flex;gap:8px;align-items:center}
+.btns{display:flex;gap:8px;margin-top:18px}
+.btn{flex:1;padding:12px;border-radius:13px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;font-weight:700;transition:.2s}
+.btn:hover{filter:brightness(1.15)}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:0;color:#fff}
+.btn.danger{color:var(--danger)}
+.catrow{display:flex;gap:8px;align-items:center;padding:8px;border-radius:14px;background:var(--panel);margin-bottom:8px;animation:enter .35s both}
+.catrow input.emo{width:52px;text-align:center}
+.catrow input[type=color]{width:42px;height:40px;border:0;background:none;padding:0;cursor:pointer}
+.catrow .f{padding:8px 10px}
+.menu{display:grid;gap:6px}
+.menu button{text-align:start;padding:13px 14px;border-radius:13px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-size:15px;transition:.2s}
+.menu button:hover{background:var(--panel2);transform:translateX(-3px)}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:18px;text-align:center;color:var(--muted);cursor:pointer;transition:.2s}
+.drop:hover,.drop.over{border-color:var(--accent);color:var(--text);background:rgba(139,92,246,.08)}
+
+/* lightbox */
+#lb{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.92);display:grid;place-items:center;opacity:0;pointer-events:none;transition:.3s}
+#lb.open{opacity:1;pointer-events:auto}
+#lb img{max-width:94vw;max-height:88vh;border-radius:12px;transform:scale(.9);transition:transform .35s cubic-bezier(.2,1.2,.4,1)}
+#lb.open img{transform:scale(1)}
+#lb .cap{position:fixed;bottom:20px;left:0;right:0;text-align:center;color:#ddd;padding:0 20px}
+
+#toast{position:fixed;top:18px;left:50%;transform:translate(-50%,-160%);z-index:70;background:rgba(30,30,46,.95);border:1px solid var(--line);padding:11px 18px;border-radius:14px;box-shadow:var(--shadow);transition:transform .4s cubic-bezier(.2,1.3,.4,1);display:flex;gap:12px;align-items:center;max-width:92vw}
+#toast.show{transform:translate(-50%,0)}
+#toast button{border:0;background:none;color:#c4b5fd;font-weight:700;cursor:pointer}
+.skel{height:180px;border-radius:var(--r);margin-bottom:14px;break-inside:avoid;background:linear-gradient(90deg,rgba(255,255,255,.04),rgba(255,255,255,.09),rgba(255,255,255,.04));background-size:200% 100%;animation:shimmer 1.4s infinite}
+@keyframes shimmer{to{background-position:-200% 0}}
+.stats{max-width:1300px;margin:2px auto 0;font-size:12.5px;color:var(--muted);padding:0 4px}
+@media (max-width:560px){h1{display:none}.grid{columns:2 150px;column-gap:10px}.card{margin-bottom:10px}.body{padding:10px 11px 6px}.title{font-size:14.5px}.act{width:28px;height:28px;font-size:14px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="blobs"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+<div id="lock"><div><div class="l">🔒</div><p>אין גישה</p></div></div>
+
+<div id="app" hidden>
+<header>
+  <div class="top">
+    <div class="logo">🔖</div>
+    <div><h1>השמורים שלי</h1><div class="count" id="count"></div></div>
+    <div class="search"><input id="q" type="search" placeholder="חיפוש בכל השמורים…" autocomplete="off"><span>🔍</span></div>
+    <button class="ibtn" id="viewBtn" title="תצוגה">▦</button>
+    <button class="ibtn" id="menuBtn" title="עוד">⋯</button>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div class="stats" id="stats"></div>
+</header>
+<main><div class="grid" id="grid"></div></main>
+<button class="fab" id="addBtn" title="הוספה">+</button>
+<div class="bulk" id="bulk"><span id="selCount"></span><button data-b="cat">📁 העברה</button><button data-b="pin">📌</button><button data-b="archive">🗄️ ארכיון</button><button data-b="delete">🗑️</button><button data-b="done">✕</button></div>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet"><div class="grab"></div><div id="sheetBody"></div></div>
+<div id="lb"><img alt=""><div class="cap"></div></div>
+<div id="toast"><span id="toastMsg"></span><button id="toastUndo" hidden>ביטול</button></div>
+
+<script>
+(() => {
+const API = "https://saved.rb077858.workers.dev";
+const code = new URLSearchParams(location.search).get("code") || "";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ""; } catch { return ""; } };
+const mediaUrl = (name) => `${API}/media/${encodeURIComponent(name)}?code=${encodeURIComponent(code)}`;
+
+let db = { items: [], categories: [], deleted: [] };
+const st = { view: localStorage.getItem("saved.view") || "grid", filter: "all", q: "", sort: "new", selecting: false, sel: new Set() };
+
+async function api(method, path, body, headers = {}) {
+  const opts = { method, headers: { "X-Code": code, ...headers } };
+  if (body !== undefined) {
+    if (body instanceof Blob || body instanceof ArrayBuffer) opts.body = body;
+    else { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
+  }
+  const r = await fetch(API + path, opts);
+  if (r.status === 403) { showLock(); throw new Error("locked"); }
+  if (!r.ok) throw new Error((await r.text()) || r.status);
+  return r.json();
+}
+
+function showLock() { $("#app").hidden = true; $("#lock").style.display = "grid"; }
+
+// ---------- helpers ----------
+const catOf = (name) => db.categories.find((c) => c.name === name) || { name: name || "ללא", emoji: "📁", color: "#94a3b8" };
+function relDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso), now = new Date();
+  const days = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  const t = d.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+  if (days === 0) return "היום " + t;
+  if (days === 1) return "אתמול " + t;
+  if (days < 7) return `לפני ${days} ימים`;
+  return d.toLocaleDateString("he-IL", { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+function linkify(text) {
+  return esc(text).replace(/(https?:\/\/[^\s<]+|www\.[^\s<]+)/g, (u) => {
+    const href = safeUrl(u.startsWith("http") ? u.replace(/&amp;/g, "&") : "https://" + u.replace(/&amp;/g, "&"));
+    return href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${u.length > 60 ? u.slice(0, 57) + "…" : u}</a>` : u;
+  });
+}
+const kindIcon = { image: "🖼️", video: "🎬", audio: "🎙️", file: "📄", contact: "👤", sticker: "🌟", note: "📝", link: "🔗" };
+const fmtSize = (n) => !n ? "" : n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+
+function matches(it) {
+  if (st.filter === "archive") { if (!it.archived) return false; }
+  else if (it.archived) return false;
+  if (st.filter === "pinned" && !it.pinned) return false;
+  if (st.filter.startsWith("c:") && it.category !== st.filter.slice(2)) return false;
+  if (st.filter.startsWith("k:") && it.kind !== st.filter.slice(2)) return false;
+  if (st.q) {
+    const hay = [it.title, it.text, it.note, it.description, it.site, it.url, it.file, it.category, ...(it.tags || [])].join(" ").toLowerCase();
+    return st.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+  }
+  return true;
+}
+function visible() {
+  const list = db.items.filter(matches);
+  list.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (st.sort === "new" ? (a.date < b.date ? 1 : -1) : (a.date > b.date ? 1 : -1)));
+  return list;
+}
+
+// ---------- render ----------
+function renderChips() {
+  const live = db.items.filter((i) => !i.archived);
+  const n = (f) => live.filter(f).length;
+  const chips = [
+    { f: "all", label: "✨ הכל", count: live.length },
+    { f: "pinned", label: "📌 מוצמדים", count: n((i) => i.pinned), c: "#fbbf24" },
+    ...db.categories.map((c) => ({ f: "c:" + c.name, label: `${c.emoji} ${c.name}`, count: n((i) => i.category === c.name), c: c.color })),
+    { f: "archive", label: "🗄️ ארכיון", count: db.items.length - live.length, c: "#94a3b8" },
+  ];
+  $("#chips").innerHTML = chips.filter((c) => c.count || c.f === "all" || c.f === st.filter || c.f.startsWith("c:"))
+    .map((c) => `<div class="chip ${st.filter === c.f ? "active" : ""}" data-f="${esc(c.f)}" style="${c.c ? `--c:${esc(c.c)}` : ""}">${esc(c.label)} <b>${c.count}</b></div>`).join("")
+    + `<div class="chip ghost" data-act="cats">⚙️ קטגוריות</div>`;
+  $("#count").textContent = `${live.length} פריטים`;
+  const li = db.lastImport;
+  $("#stats").textContent = li ? `עדכון אחרון מוואטסאפ: ${relDate(li.at.slice(0, 19))} · ${li.added} חדשים` : "";
+  const a = $("#chips .active"); if (a) a.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+}
+
+function cardHtml(it, i) {
+  const cat = catOf(it.category);
+  const url = safeUrl(it.url);
+  let top = "", body = "";
+  if (it.media && (it.kind === "image" || it.kind === "sticker")) {
+    top = `<div class="thumb" data-lb="${esc(it.id)}"><img loading="lazy" src="${esc(mediaUrl(it.media))}" alt=""></div>`;
+  } else if (it.media && it.kind === "video") {
+    top = `<div class="thumb"><video controls preload="metadata" src="${esc(mediaUrl(it.media))}"></video></div>`;
+  } else if (it.media && it.kind === "audio") {
+    body += `<audio controls preload="none" src="${esc(mediaUrl(it.media))}"></audio>`;
+  } else if (it.media) {
+    top = `<a class="file" href="${esc(mediaUrl(it.media))}" target="_blank" rel="noopener"><span class="ico">${kindIcon[it.kind] || "📄"}</span><span><b>${esc(it.file || it.media)}</b><br><small>${fmtSize(it.size)} · פתיחה</small></span></a>`;
+  } else if (url && safeUrl(it.image)) {
+    top = `<a class="thumb" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><img loading="lazy" src="${esc(safeUrl(it.image))}" alt="" onerror="this.parentNode.remove()">${it.youtube ? '<div class="play"><i>▶</i></div>' : ""}</a>`;
+  }
+  if (url) {
+    body = `<div class="site"><img src="https://www.google.com/s2/favicons?domain=${esc(it.site || new URL(url).hostname)}&sz=64" alt="" loading="lazy" onerror="this.remove()">${esc(it.site || new URL(url).hostname)}</div>`
+      + `<h3 class="title"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(it.title || it.site || url)}</a></h3>`
+      + (it.description ? `<div class="desc">${esc(it.description)}</div>` : "")
+      + body;
+    const extra = (it.text || "").replace(/\S*(https?:\/\/|www\.)\S+/g, "").trim();
+    if (extra && extra !== it.title) body += `<div class="text" style="margin-top:6px">${linkify(extra)}</div>`;
+  } else {
+    if (it.title) body = `<h3 class="title">${esc(it.title)}</h3>` + body;
+    if (it.text) body += `<div class="text">${linkify(it.text)}</div>`;
+  }
+  if (it.note) body += `<div class="mynote">${linkify(it.note)}</div>`;
+  if (it.tags && it.tags.length) body += `<div class="tags">${it.tags.map((t) => `<span class="tag">#${esc(t)}</span>`).join("")}</div>`;
+  return `<article class="card ${it.kind === "note" ? "note" : ""} ${it.pinned ? "pinned" : ""} ${st.sel.has(it.id) ? "sel" : ""}" data-id="${esc(it.id)}" style="--i:${Math.min(i, 24)}">
+    <div class="check">✓</div>${it.pinned ? '<div class="pinbadge">📌</div>' : ""}
+    ${top}${body ? `<div class="body">${body}</div>` : ""}
+    <div class="foot"><span class="pill" style="--c:${esc(cat.color)}" data-f="c:${esc(cat.name)}">${esc(cat.emoji)} ${esc(cat.name)}</span><span class="date">${esc(relDate(it.date))}</span><span class="sp"></span>
+      <button class="act ${it.pinned ? "on" : ""}" data-a="pin" title="הצמדה">📌</button>
+      <button class="act" data-a="edit" title="עריכה">✏️</button>
+      <button class="act" data-a="archive" title="${it.archived ? "החזרה מהארכיון" : "לארכיון"}">${it.archived ? "📤" : "🗄️"}</button>
+      <button class="act" data-a="more" title="עוד">⋮</button></div>
+  </article>`;
+}
+
+function render() {
+  renderChips();
+  const list = visible();
+  const g = $("#grid");
+  g.className = "grid" + (st.view === "list" ? " list" : "");
+  $("#viewBtn").textContent = st.view === "list" ? "☰" : "▦";
+  if (!list.length) {
+    const msg = st.q ? ["🔎", "לא נמצא כלום"] : st.filter === "archive" ? ["🗄️", "הארכיון ריק"] : ["🌱", "אין פה עדיין כלום"];
+    g.innerHTML = `<div class="empty" style="column-span:all"><div class="e">${msg[0]}</div>${msg[1]}</div>`;
+    return;
+  }
+  g.innerHTML = list.slice(0, st.limit || 80).map(cardHtml).join("");
+  if (list.length > (st.limit || 80)) {
+    g.insertAdjacentHTML("beforeend", `<div style="column-span:all;text-align:center;padding:16px"><button class="btn" id="more" style="max-width:260px">עוד ${list.length - (st.limit || 80)} ↓</button></div>`);
+    $("#more").onclick = () => { st.limit = (st.limit || 80) + 80; render(); };
+  }
+}
+
+// ---------- actions ----------
+let undoFn = null, toastT;
+function toast(msg, undo) {
+  $("#toastMsg").textContent = msg; undoFn = undo || null; $("#toastUndo").hidden = !undo;
+  $("#toast").classList.add("show"); clearTimeout(toastT);
+  toastT = setTimeout(() => $("#toast").classList.remove("show"), undo ? 5000 : 2600);
+}
+$("#toastUndo").onclick = () => { $("#toast").classList.remove("show"); if (undoFn) undoFn(); };
+
+async function patch(id, fields, msg, undoable = true) {
+  const it = db.items.find((x) => x.id === id); if (!it) return;
+  const before = {}; for (const k in fields) before[k] = it[k] ?? null;
+  Object.assign(it, fields); for (const k in fields) if (fields[k] === null || fields[k] === "") delete it[k];
+  render();
+  try {
+    await api("POST", "/api/items/" + id, fields);
+    if (fields.category && !db.categories.some((c) => c.name === fields.category)) await reload(false);
+    if (msg) toast(msg, undoable ? () => patch(id, before, "בוטל", false) : null);
+  } catch (e) { Object.assign(it, before); render(); toast("השמירה נכשלה: " + e.message); }
+}
+
+async function del(ids) {
+  const els = ids.map((id) => document.querySelector(`.card[data-id="${CSS.escape(id)}"]`)).filter(Boolean);
+  els.forEach((el) => el.classList.add("leaving"));
+  await new Promise((r) => setTimeout(r, 300));
+  const removed = db.items.filter((x) => ids.includes(x.id));
+  db.items = db.items.filter((x) => !ids.includes(x.id)); render();
+  try { for (const id of ids) await api("DELETE", "/api/items/" + id); toast(ids.length > 1 ? `${ids.length} נמחקו` : "נמחק"); }
+  catch (e) { db.items.push(...removed); render(); toast("המחיקה נכשלה"); }
+}
+
+function openSheet(html, onMount) {
+  $("#sheetBody").innerHTML = html; $("#sheet").classList.add("open"); $("#scrim").classList.add("open");
+  if (onMount) onMount($("#sheetBody"));
+}
+function closeSheet() { $("#sheet").classList.remove("open"); $("#scrim").classList.remove("open"); }
+$("#scrim").onclick = closeSheet;
+
+const catOptions = (sel) => db.categories.map((c) => `<option value="${esc(c.name)}" ${c.name === sel ? "selected" : ""}>${esc(c.emoji)} ${esc(c.name)}</option>`).join("") + `<option value="__new">➕ קטגוריה חדשה…</option>`;
+function wireNewCat(sel) {
+  sel.addEventListener("change", () => {
+    if (sel.value !== "__new") return;
+    const name = prompt("שם הקטגוריה החדשה");
+    if (name && name.trim()) { sel.insertAdjacentHTML("afterbegin", `<option value="${esc(name.trim())}" selected>📁 ${esc(name.trim())}</option>`); sel.value = name.trim(); }
+    else sel.selectedIndex = 0;
+  });
+}
+
+function editSheet(it) {
+  openSheet(`<h2>עריכה</h2>
+    <label>כותרת</label><input class="f" id="e_title" value="${esc(it.title || "")}" placeholder="${esc(it.site || "")}">
+    ${it.url !== undefined || it.kind === "link" ? `<label>קישור</label><input class="f" id="e_url" dir="ltr" value="${esc(it.url || "")}">` : ""}
+    <label>טקסט</label><textarea class="f" id="e_text">${esc(it.text || "")}</textarea>
+    <label>הערה שלי</label><textarea class="f" id="e_note" placeholder="למה שמרתי את זה…">${esc(it.note || "")}</textarea>
+    <div class="row"><div style="flex:1"><label>קטגוריה</label><select class="f" id="e_cat">${catOptions(it.category)}</select></div>
+    <div style="flex:1"><label>תגיות (בפסיקים)</label><input class="f" id="e_tags" value="${esc((it.tags || []).join(", "))}"></div></div>
+    <div class="btns"><button class="btn primary" id="e_save">שמירה</button><button class="btn" id="e_cancel">ביטול</button></div>`, (b) => {
+    wireNewCat($("#e_cat", b));
+    $("#e_cancel", b).onclick = closeSheet;
+    $("#e_save", b).onclick = () => {
+      const f = { title: $("#e_title", b).value.trim(), text: $("#e_text", b).value, note: $("#e_note", b).value.trim(), category: $("#e_cat", b).value,
+        tags: $("#e_tags", b).value.split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean) };
+      if ($("#e_url", b)) f.url = $("#e_url", b).value.trim();
+      if (!f.tags.length) f.tags = null;
+      closeSheet(); patch(it.id, f, "נשמר ✓");
+    };
+  });
+}
+
+function moreSheet(it) {
+  const url = safeUrl(it.url);
+  openSheet(`<h2>${esc(it.title || it.site || (it.text || "").slice(0, 40) || "פריט")}</h2><div class="menu">
+    ${url ? `<button data-m="open">🌐 פתיחת הקישור</button><button data-m="copy">📋 העתקת הקישור</button>` : ""}
+    ${it.text && !url ? `<button data-m="copytext">📋 העתקת הטקסט</button>` : ""}
+    ${it.media ? `<button data-m="dl">⬇️ הורדת הקובץ</button>` : ""}
+    ${navigator.share && url ? `<button data-m="share">📤 שיתוף</button>` : ""}
+    <button data-m="cat">📁 העברה לקטגוריה</button>
+    <button data-m="del" style="color:var(--danger)">🗑️ מחיקה לתמיד</button></div>`, (b) => {
+    b.querySelectorAll("[data-m]").forEach((x) => x.onclick = async () => {
+      const m = x.dataset.m; closeSheet();
+      if (m === "open") window.open(url, "_blank", "noopener");
+      if (m === "copy") { await navigator.clipboard.writeText(url); toast("הקישור הועתק"); }
+      if (m === "copytext") { await navigator.clipboard.writeText(it.text); toast("הועתק"); }
+      if (m === "dl") window.open(mediaUrl(it.media), "_blank", "noopener");
+      if (m === "share") navigator.share({ url, title: it.title || "" }).catch(() => {});
+      if (m === "cat") setTimeout(() => moveSheet([it.id]), 250);
+      if (m === "del" && confirm("למחוק לתמיד? גם ייבוא חוזר מוואטסאפ לא יחזיר אותו.")) del([it.id]);
+    });
+  });
+}
+
+function moveSheet(ids) {
+  openSheet(`<h2>העברה לקטגוריה</h2><div class="menu">${db.categories.map((c) => `<button data-c="${esc(c.name)}">${esc(c.emoji)} ${esc(c.name)}</button>`).join("")}<button data-c="__new">➕ קטגוריה חדשה…</button></div>`, (b) => {
+    b.querySelectorAll("[data-c]").forEach((x) => x.onclick = async () => {
+      let name = x.dataset.c;
+      if (name === "__new") { name = (prompt("שם הקטגוריה החדשה") || "").trim(); if (!name) return; }
+      closeSheet();
+      for (const id of ids) await patch(id, { category: name }, null);
+      toast(`הועבר ל${name}`); endSelect();
+    });
+  });
+}
+
+function catsSheet() {
+  let cats = db.categories.map((c) => ({ ...c, old: c.name }));
+  const removed = [];
+  const draw = (b) => {
+    $("#cl", b).innerHTML = cats.map((c, i) => `<div class="catrow" data-i="${i}">
+      <input class="f emo" value="${esc(c.emoji)}" data-k="emoji"><input class="f" value="${esc(c.name)}" data-k="name" style="flex:1">
+      <input type="color" value="${esc(c.color)}" data-k="color">
+      <button class="act" data-x="up" ${i ? "" : "disabled"}>▲</button><button class="act" data-x="rm">✕</button></div>`).join("");
+    $("#cl", b).querySelectorAll("input").forEach((inp) => inp.oninput = () => { cats[+inp.closest(".catrow").dataset.i][inp.dataset.k] = inp.value; });
+    $("#cl", b).querySelectorAll("[data-x]").forEach((btn) => btn.onclick = () => {
+      const i = +btn.closest(".catrow").dataset.i;
+      if (btn.dataset.x === "up" && i) [cats[i - 1], cats[i]] = [cats[i], cats[i - 1]];
+      if (btn.dataset.x === "rm") { const n = db.items.filter((x) => x.category === cats[i].old).length;
+        if (n && !confirm(`ב"${cats[i].name}" יש ${n} פריטים. הם יעברו לקטגוריה הראשונה. להמשיך?`)) return;
+        if (cats[i].old) removed.push(cats[i].old); cats.splice(i, 1); }
+      draw(b);
+    });
+  };
+  openSheet(`<h2>קטגוריות</h2><div id="cl"></div>
+    <button class="btn" id="c_add" style="width:100%;margin-top:4px">➕ קטגוריה חדשה</button>
+    <div class="btns"><button class="btn primary" id="c_save">שמירה</button><button class="btn" id="c_cancel">ביטול</button></div>`, (b) => {
+    draw(b);
+    $("#c_add", b).onclick = () => { cats.push({ name: "חדשה", emoji: "📁", color: "#8b5cf6" }); draw(b); $("#cl", b).lastElementChild.querySelector("[data-k=name]").select(); };
+    $("#c_cancel", b).onclick = closeSheet;
+    $("#c_save", b).onclick = async () => {
+      const renames = {}; cats.forEach((c) => { if (c.old && c.old !== c.name.trim()) renames[c.old] = c.name.trim(); });
+      closeSheet();
+      try { const r = await api("POST", "/api/categories", { categories: cats.map(({ name, emoji, color }) => ({ name, emoji, color })), renames, removed });
+        db = r.db; if (st.filter.startsWith("c:") && !db.categories.some((c) => "c:" + c.name === st.filter)) st.filter = "all"; render(); toast("הקטגוריות נשמרו ✓"); }
+      catch (e) { toast("השמירה נכשלה"); }
+    };
+  });
+}
+
+async function sha(buf) { const h = await crypto.subtle.digest("SHA-256", buf); return [...new Uint8Array(h)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 24); }
+function addSheet(prefill = {}) {
+  let file = null;
+  openSheet(`<h2>הוספה</h2>
+    <label>קישור או טקסט</label><textarea class="f" id="a_text" placeholder="הדבק קישור, או כתוב פתק…">${esc(prefill.text || "")}</textarea>
+    <label>או קובץ / תמונה</label><div class="drop" id="a_drop">📎 בחירת קובץ או גרירה לכאן<input type="file" id="a_file" hidden></div>
+    <div class="row"><div style="flex:1"><label>קטגוריה</label><select class="f" id="a_cat"><option value="">אוטומטי</option>${catOptions("")}</select></div></div>
+    <div class="btns"><button class="btn primary" id="a_save">הוספה</button><button class="btn" id="a_cancel">ביטול</button></div>`, (b) => {
+    wireNewCat($("#a_cat", b));
+    const drop = $("#a_drop", b), inp = $("#a_file", b);
+    const setFile = (f) => { file = f; drop.textContent = "📎 " + f.name + " · " + fmtSize(f.size); };
+    drop.onclick = () => inp.click(); inp.onchange = () => inp.files[0] && setFile(inp.files[0]);
+    drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+    drop.ondragleave = () => drop.classList.remove("over");
+    drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && setFile(e.dataTransfer.files[0]); };
+    $("#a_cancel", b).onclick = closeSheet;
+    $("#a_save", b).onclick = async () => {
+      const text = $("#a_text", b).value.trim(); let cat = $("#a_cat", b).value;
+      if (!text && !file) return;
+      const btn = $("#a_save", b); btn.disabled = true; btn.textContent = "שומר…";
+      try {
+        const item = { text };
+        const m = text.match(/(https?:\/\/[^\s]+|www\.[^\s]+)/); if (m) { item.url = safeUrl(m[1].startsWith("http") ? m[1] : "https://" + m[1]); item.site = new URL(item.url).hostname.replace(/^www\./, ""); }
+        if (file) {
+          if (file.size > 24 * 1048576) throw new Error("הקובץ גדול מ-24MB");
+          const buf = await file.arrayBuffer(); const ext = (file.name.split(".").pop() || "bin").toLowerCase().replace(/[^\w]/g, "");
+          const name = (await sha(buf)) + "." + ext;
+          await api("PUT", "/media/" + name, new Blob([buf]), { "X-Type": file.type || "application/octet-stream" });
+          item.media = name; item.file = file.name; item.size = file.size;
+          item.kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "file";
+        }
+        if (!cat) cat = item.kind === "image" ? "תמונות" : item.kind === "video" ? "סרטונים" : item.kind ? "קבצים" : item.url ? "קישורים" : "פתקים";
+        item.category = cat;
+        const r = await api("POST", "/api/items", item);
+        db = r.db; closeSheet(); st.filter = "all"; render(); toast("נוסף ✨");
+      } catch (e) { btn.disabled = false; btn.textContent = "הוספה"; toast("לא הצלחתי להוסיף: " + e.message); }
+    };
+  });
+}
+
+function mainMenu() {
+  openSheet(`<h2>אפשרויות</h2><div class="menu">
+    <button data-m="sort">${st.sort === "new" ? "⬆️ מהישן לחדש" : "⬇️ מהחדש לישן"}</button>
+    <button data-m="select">☑️ בחירה של כמה פריטים</button>
+    <button data-m="kinds">🧩 סינון לפי סוג</button>
+    <button data-m="cats">⚙️ ניהול קטגוריות</button>
+    <button data-m="export">💾 גיבוי (קובץ JSON)</button>
+    <button data-m="reload">🔄 רענון</button></div>`, (b) => {
+    b.querySelectorAll("[data-m]").forEach((x) => x.onclick = () => {
+      const m = x.dataset.m; closeSheet();
+      if (m === "sort") { st.sort = st.sort === "new" ? "old" : "new"; render(); }
+      if (m === "select") startSelect();
+      if (m === "cats") setTimeout(catsSheet, 250);
+      if (m === "kinds") setTimeout(kindsSheet, 250);
+      if (m === "reload") reload(true);
+      if (m === "export") { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: "application/json" })); a.download = `saved-${new Date().toISOString().slice(0, 10)}.json`; a.click(); }
+    });
+  });
+}
+function kindsSheet() {
+  const names = { link: "🔗 קישורים", image: "🖼️ תמונות", video: "🎬 סרטונים", audio: "🎙️ הקלטות", file: "📄 קבצים", note: "📝 פתקים", contact: "👤 אנשי קשר", sticker: "🌟 מדבקות" };
+  const kinds = [...new Set(db.items.map((i) => i.kind))];
+  openSheet(`<h2>סינון לפי סוג</h2><div class="menu">${kinds.map((k) => `<button data-k="${esc(k)}">${names[k] || k} · ${db.items.filter((i) => i.kind === k && !i.archived).length}</button>`).join("")}</div>`, (b) => {
+    b.querySelectorAll("[data-k]").forEach((x) => x.onclick = () => { closeSheet(); st.filter = "k:" + x.dataset.k; render(); toast("מסנן: " + (names[x.dataset.k] || x.dataset.k)); });
+  });
+}
+
+function startSelect() { st.selecting = true; st.sel.clear(); document.body.classList.add("selecting"); updSel(); }
+function endSelect() { st.selecting = false; st.sel.clear(); document.body.classList.remove("selecting"); render(); }
+function updSel() { $("#selCount").textContent = `נבחרו ${st.sel.size}`; }
+$("#bulk").onclick = async (e) => {
+  const b = e.target.closest("button"); if (!b) return; const ids = [...st.sel];
+  if (b.dataset.b === "done") return endSelect();
+  if (!ids.length) return toast("לא נבחר כלום");
+  if (b.dataset.b === "cat") moveSheet(ids);
+  if (b.dataset.b === "pin") { for (const id of ids) await patch(id, { pinned: true }, null); toast("הוצמדו 📌"); endSelect(); }
+  if (b.dataset.b === "archive") { const arch = st.filter !== "archive"; for (const id of ids) await patch(id, { archived: arch ? true : null }, null); toast(arch ? "הועברו לארכיון" : "הוחזרו"); endSelect(); }
+  if (b.dataset.b === "delete" && confirm(`למחוק ${ids.length} פריטים לתמיד?`)) { await del(ids); endSelect(); }
+};
+
+// ---------- events ----------
+$("#chips").onclick = (e) => {
+  const c = e.target.closest(".chip"); if (!c) return;
+  if (c.dataset.act === "cats") return catsSheet();
+  st.filter = c.dataset.f; st.limit = 0; render(); scrollTo({ top: 0, behavior: "smooth" });
+};
+$("#grid").onclick = (e) => {
+  const card = e.target.closest(".card"); if (!card) return;
+  const it = db.items.find((x) => x.id === card.dataset.id); if (!it) return;
+  if (st.selecting) { e.preventDefault(); st.sel.has(it.id) ? st.sel.delete(it.id) : st.sel.add(it.id); card.classList.toggle("sel"); updSel(); return; }
+  const pill = e.target.closest(".pill"); if (pill) { st.filter = pill.dataset.f; render(); scrollTo({ top: 0, behavior: "smooth" }); return; }
+  const lbEl = e.target.closest("[data-lb]"); if (lbEl) { $("#lb img").src = mediaUrl(it.media); $("#lb .cap").textContent = it.text || it.note || ""; $("#lb").classList.add("open"); return; }
+  const a = e.target.closest("[data-a]"); if (!a) return;
+  if (a.dataset.a === "pin") patch(it.id, { pinned: it.pinned ? null : true }, it.pinned ? "ההצמדה הוסרה" : "הוצמד 📌");
+  if (a.dataset.a === "edit") editSheet(it);
+  if (a.dataset.a === "archive") patch(it.id, { archived: it.archived ? null : true }, it.archived ? "הוחזר מהארכיון" : "הועבר לארכיון 🗄️");
+  if (a.dataset.a === "more") moreSheet(it);
+};
+let pressT;
+$("#grid").addEventListener("pointerdown", (e) => { const c = e.target.closest(".card"); if (!c || st.selecting || e.target.closest("button,a,video,audio")) return;
+  pressT = setTimeout(() => { startSelect(); st.sel.add(c.dataset.id); c.classList.add("sel"); updSel(); navigator.vibrate && navigator.vibrate(20); }, 550); });
+["pointerup", "pointerleave", "pointercancel", "scroll"].forEach((ev) => $("#grid").addEventListener(ev, () => clearTimeout(pressT), { passive: true }));
+$("#lb").onclick = () => $("#lb").classList.remove("open");
+let qT; $("#q").oninput = (e) => { clearTimeout(qT); qT = setTimeout(() => { st.q = e.target.value.trim(); st.limit = 0; render(); }, 150); };
+$("#viewBtn").onclick = () => { st.view = st.view === "grid" ? "list" : "grid"; localStorage.setItem("saved.view", st.view); render(); };
+$("#menuBtn").onclick = mainMenu;
+$("#addBtn").onclick = () => addSheet();
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { closeSheet(); $("#lb").classList.remove("open"); if (st.selecting) endSelect(); }
+  if (e.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") { e.preventDefault(); $("#q").focus(); }
+});
+document.addEventListener("paste", (e) => {
+  if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) || $("#sheet").classList.contains("open")) return;
+  const t = e.clipboardData.getData("text"); if (t) addSheet({ text: t });
+});
+
+async function reload(showToast) {
+  try { db = await api("GET", "/api/items"); render(); if (showToast) toast("מעודכן ✓"); }
+  catch (e) { if (e.message !== "locked") { $("#grid").innerHTML = `<div class="empty" style="column-span:all"><div class="e">📡</div>לא הצלחתי להתחבר לשרת<br><br><button class="btn" onclick="location.reload()" style="max-width:200px">לנסות שוב</button></div>`; } }
+}
+
+if (!/^\d{4,12}$/.test(code)) { showLock(); }
+else {
+  $("#app").hidden = false;
+  $("#grid").innerHTML = Array.from({ length: 8 }, (_, i) => `<div class="skel" style="height:${140 + (i % 3) * 60}px"></div>`).join("");
+  reload(false);
+}
+})();
+</script>
+</body>
+</html>
