@@ -120,7 +120,7 @@ const normPhone = v => { let d = String(v || '').replace(/\D/g, ''); if (d.start
 const D = { cfg: null, busy: [], taken: new Set(), mine: [], pick: null, user: undefined, fbUser: null, fbErr: '' };
 
 // ---------- reem.bi sign-in (login.reembir.com) ----------
-const auth = window.ReemAuth ? window.ReemAuth.init({ clientId: 'pgisha' }) : null;
+const auth = window.ReemAuth ? window.ReemAuth.init({ clientId: 'meeting' }) : null;
 function renderWho() {
   const el = $('#who'); el.textContent = '';
   if (!auth) { const s = document.createElement('small'); s.textContent = 'ההתחברות לא זמינה כרגע'; el.append(s); return; }
@@ -137,9 +137,9 @@ function renderWho() {
 let fbP = null;
 function fb() {
   return fbP ||= (async () => {
-    const cfg = self.PGISHA_FIREBASE_CONFIG; if (!cfg) throw new Error('no config');
+    const cfg = self.MEETING_FIREBASE_CONFIG; if (!cfg) throw new Error('no config');
     const [appM, A, F] = await Promise.all([import(`${CDN}/firebase-app.js`), import(`${CDN}/firebase-auth.js`), import(`${CDN}/firebase-firestore.js`)]);
-    const app = appM.initializeApp(cfg, 'pgisha');
+    const app = appM.initializeApp(cfg, 'meeting');
     return { auth: A.getAuth(app), db: F.getFirestore(app), A, F };
   })();
 }

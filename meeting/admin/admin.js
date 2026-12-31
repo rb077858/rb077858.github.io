@@ -1,4 +1,4 @@
-// Admin page of pgisha (reembir.com/pgisha): meeting requests, Google Calendar, free-time windows.
+// Admin page of meeting (reembir.com/meeting): meeting requests, Google Calendar, free-time windows.
 // Google Calendar is reached with the admin's own Google sign-in: "חיבור ליומן" asks Google for an access token
 // (calendar scopes below), kept only in this tab for an hour. Nothing about the calendar is kept on the server
 // except busy start/end times (config/meetbusy), which the public page needs.
@@ -21,9 +21,9 @@ const STATUS = { pending: ['מחכה', 'wait'], approved: ['אושרה', 'ok'], 
 const M = { fb: null, user: null, cfg: {}, priv: {}, reqs: [], busyAt: null, cals: null };
 
 (async () => {
-  const cfg = self.PGISHA_FIREBASE_CONFIG;
+  const cfg = self.MEETING_FIREBASE_CONFIG;
   const [appM, A, F] = await Promise.all([import(`${CDN}/firebase-app.js`), import(`${CDN}/firebase-auth.js`), import(`${CDN}/firebase-firestore.js`)]);
-  const app = appM.initializeApp(cfg, 'pgisha-admin');
+  const app = appM.initializeApp(cfg, 'meeting-admin');
   M.fb = { auth: A.getAuth(app), db: F.getFirestore(app), A, F };
   const { auth } = M.fb;
   A.onAuthStateChanged(auth, user => {

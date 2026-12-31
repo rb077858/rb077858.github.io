@@ -1,5 +1,5 @@
 // Firebase project reembir-5 (the same project as reembir.com/5 and Adios). Public web keys, safe to publish.
-self.PGISHA_FIREBASE_CONFIG = {
+self.MEETING_FIREBASE_CONFIG = {
   apiKey: "AIzaSyCaqiOMadsIdkNQ4tLuYrqaOquB7kLuE1E",
   authDomain: "reembir-5.firebaseapp.com",
   projectId: "reembir-5",

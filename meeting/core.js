@@ -1,4 +1,4 @@
-// pgisha: requests for a meeting with the site's admin. Shared by the page (pgisha/) and the admin page.
+// meeting: requests for a meeting with the site's admin. Shared by the page (meeting/) and the admin page.
 // Times are kept as milliseconds (UTC). Free times = the admin's weekly windows (Israel time),
 // minus busy times synced from his Google Calendar (config/meetbusy), minus times someone already asked for (meet_slots).
 export const TZ = 'Asia/Jerusalem';
